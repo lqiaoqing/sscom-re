@@ -875,7 +875,49 @@ public sealed partial class MainForm
             }
         };
         _saveMenu = BuildSaveMenu();
+        Font traceFont = new Font(Font, FontStyle.Bold);
+        int traceH = Font.Height + 12;
+        int traceW = TextRenderer.MeasureText("Trace监控", traceFont, new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.NoPadding).Width + Theme.Scale(this, 22);
+        _traceShortcut = new ThemeButton
+        {
+            Text = "Trace监控",
+            AutoSize = false,
+            Width = traceW,
+            Height = traceH,
+            Kind = ThemeButton.ButtonKind.Primary,
+            Font = traceFont,
+            Margin = new Padding(0, 0, 4, 0),
+            Visible = false,
+        };
+        _traceShortcut.Click += (_, _) => RestoreMainTraceWindow();
+        _rowTip.SetToolTip(_traceShortcut, "打开已收纳的 Trace监控");
+        _traceShortcutClose = new ThemeButton
+        {
+            Text = "×",
+            AutoSize = false,
+            Width = traceH,
+            Height = traceH,
+            Kind = ThemeButton.ButtonKind.Danger,
+            Margin = new Padding(0, 0, 8, 0),
+            Visible = false,
+        };
+        _traceShortcutClose.Click += (_, _) => _mainTraceWindow?.Close();
+        _rowTip.SetToolTip(_traceShortcutClose, "关闭 Trace监控");
+        _traceSlot = new Panel
+        {
+            Width = traceW + 4 + traceH,
+            Height = traceH,
+            Margin = new Padding(0, 0, 8, 0),
+            BackColor = Theme.Surface2,
+            Visible = false,
+        };
+        _traceShortcut.Location = new Point(0, 0);
+        _traceShortcutClose.Location = new Point(traceW + 4, 0);
+        _traceSlot.Controls.Add(_traceShortcut);
+        _traceSlot.Controls.Add(_traceShortcutClose);
         actions.Controls.Add(_searchBox);
+        actions.Controls.Add(_traceSlot);
         bar.Controls.Add(actions, 1, 0);
 
         RefreshLogHeaderLayout();
@@ -1494,6 +1536,10 @@ public sealed partial class MainForm
     protected override void WndProc(ref Message m)
     {
         // 切到其它应用时关闭浮层；同进程的下拉/对话框不会触发 WM_ACTIVATEAPP。
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_MINIMIZE = 0xF020;
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_MINIMIZE && MainTraceWindow.Stowing)
+            return;
         const int WM_ACTIVATEAPP = 0x001C;
         if (m.Msg == WM_ACTIVATEAPP && m.WParam == IntPtr.Zero)
         {

@@ -740,6 +740,8 @@ public sealed partial class MainForm : Form
     /// <summary>不换行行内的垂直居中（固定行高区域用）。</summary>
     private sealed class RowFlowPanel : FlowLayoutPanel
     {
+        private bool _centering;
+
         public RowFlowPanel()
         {
             DoubleBuffered = true;              // 行内控件改文字/状态时不再闪一下
@@ -747,34 +749,45 @@ public sealed partial class MainForm : Form
 
         protected override void OnLayout(LayoutEventArgs levent)
         {
-            base.OnLayout(levent);
-            int count = Controls.Count;
-            int start = 0;
-            while (start < count)
+            if (_centering) return;
+            _centering = true;
+            try
             {
-                int end = start + 1;
-                int prevLeft = Controls[start].Left;
-                while (end < count && Controls[end].Left > prevLeft)
+                base.OnLayout(levent);
+                var visible = new List<Control>();
+                foreach (Control child in Controls)
+                    if (child.Visible) visible.Add(child);
+                int start = 0;
+                while (start < visible.Count)
                 {
-                    prevLeft = Controls[end].Left;
-                    end++;
+                    int end = start + 1;
+                    int prevLeft = visible[start].Left;
+                    while (end < visible.Count && visible[end].Left > prevLeft)
+                    {
+                        prevLeft = visible[end].Left;
+                        end++;
+                    }
+                    int top = int.MaxValue, bottom = int.MinValue;
+                    for (int i = start; i < end; i++)
+                    {
+                        Control c = visible[i];
+                        top = Math.Min(top, c.Top - c.Margin.Top);
+                        bottom = Math.Max(bottom, c.Bottom + c.Margin.Bottom);
+                    }
+                    int rowHeight = Math.Max(1, bottom - top);
+                    for (int i = start; i < end; i++)
+                    {
+                        Control c = visible[i];
+                        int available = rowHeight - c.Margin.Vertical;
+                        int y = top + c.Margin.Top + Math.Max(0, (available - c.Height) / 2);
+                        if (c.Top != y) c.Top = y;
+                    }
+                    start = end;
                 }
-                int top = int.MaxValue, bottom = int.MinValue;
-                for (int i = start; i < end; i++)
-                {
-                    Control c = Controls[i];
-                    top = Math.Min(top, c.Top - c.Margin.Top);
-                    bottom = Math.Max(bottom, c.Bottom + c.Margin.Bottom);
-                }
-                int rowHeight = Math.Max(1, bottom - top);
-                for (int i = start; i < end; i++)
-                {
-                    Control c = Controls[i];
-                    int available = rowHeight - c.Margin.Vertical;
-                    int y = top + c.Margin.Top + Math.Max(0, (available - c.Height) / 2);
-                    if (c.Top != y) c.Top = y;
-                }
-                start = end;
+            }
+            finally
+            {
+                _centering = false;
             }
         }
     }

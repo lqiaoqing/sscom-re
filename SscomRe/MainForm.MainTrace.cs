@@ -6,24 +6,35 @@ public sealed partial class MainForm
     private MainTraceWindow? _mainTraceWindow;
     private ToolStripMenuItem? _mainTraceItem;
     private bool _mainTraceEnabled;
+    private ThemeButton? _traceShortcut;
+    private ThemeButton? _traceShortcutClose;
+    private Panel? _traceSlot;
+    private bool _traceClosing;
 
     private void ToggleMainTraceWindow()
     {
-        if (_mainTraceWindow is { IsDisposed: false, Visible: true })
+        if (_mainTraceWindow is { IsDisposed: false })
         {
+            if (!_mainTraceWindow.Visible)
+                _mainTraceWindow.Show(this);
             _mainTraceWindow.Activate();
+            if (_mainTraceItem is not null) _mainTraceItem.Checked = true;
             return;
         }
 
         _mainTraceEnabled = true;
         _mainTrace.BeginSession();
         _mainTraceWindow = new MainTraceWindow(() => _mainTrace.Snapshot(), MainTraceSourceLabel);
+        _mainTraceWindow.VisibleChanged += (_, _) => UpdateTraceShortcut();
+        _mainTraceWindow.FormClosing += (_, _) => _traceClosing = true;
         _mainTraceWindow.FormClosed += (_, _) =>
         {
+            _traceClosing = false;
             _mainTraceEnabled = false;
             _mainTrace.Reset();
             if (_mainTraceItem is not null) _mainTraceItem.Checked = false;
             _mainTraceWindow = null;
+            UpdateTraceShortcut();
         };
         if (_mainTraceItem is not null) _mainTraceItem.Checked = true;
         _mainTraceWindow.Show(this);
@@ -45,6 +56,27 @@ public sealed partial class MainForm
         _mainTraceWindow.Location = new Point(x, y);
     }
 
+    private void RestoreMainTraceWindow()
+    {
+        if (_mainTraceWindow is not { IsDisposed: false }) return;
+        if (!_mainTraceWindow.Visible)
+            _mainTraceWindow.Show(this);
+        _mainTraceWindow.Activate();
+        if (_mainTraceItem is not null) _mainTraceItem.Checked = true;
+    }
+
+    private void UpdateTraceShortcut()
+    {
+        if (_traceShortcut is null || _traceSlot is null) return;
+        bool alive = !_traceClosing && _mainTraceWindow is { IsDisposed: false };
+        bool stowed = alive && !_mainTraceWindow!.Visible;
+        // 位子在会话期间一直留着，收起和打开只换按钮，不改这一栏的宽度。
+        if (_traceSlot.Visible != alive) _traceSlot.Visible = alive;
+        if (_traceShortcut.Visible != stowed) _traceShortcut.Visible = stowed;
+        if (_traceShortcutClose is not null && _traceShortcutClose.Visible != stowed)
+            _traceShortcutClose.Visible = stowed;
+    }
+
     private string MainTraceSourceLabel()
     {
         if (_netMode == NetMode.Serial)
@@ -59,6 +91,8 @@ public sealed partial class MainForm
     }
 
     internal void OpenMainTraceForTest() => ToggleMainTraceWindow();
+    internal void StowMainTraceForTest() => _mainTraceWindow?.Hide();
+    internal bool MainTraceDockVisibleForTest => _traceShortcut is { Visible: true };
     internal void CloseMainTraceForTest() => _mainTraceWindow?.Close();
     internal bool MainTraceOpenForTest => _mainTraceWindow is { IsDisposed: false, Visible: true };
     internal string MainTraceTitleForTest => _mainTraceWindow?.Text ?? "";

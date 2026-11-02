@@ -57,6 +57,7 @@ internal static class MainTraceHarness
             window.Show();
             Application.DoEvents();
             window.RefreshForTest();
+            if (args.Contains("--compact")) window.SetCompactForTest(true);
             if (args.Contains("--down")) window.ShowDownForTest();
             if (args.Contains("--diag")) window.ShowDiagnosticForTest();
             if (args.Contains("--cat")) window.ToggleCategoryMenuForTest();

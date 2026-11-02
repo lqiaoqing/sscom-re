@@ -1840,6 +1840,14 @@ internal static class SelfTest
                 CheckText("Trace 链路详情可绘制", linkBitmap is { Width: > 0, Height: > 0 } ? "yes" : "no", "yes");
             using (Bitmap? periphBitmap = form.RenderMainTracePopupForTest("periph"))
                 CheckText("Trace 外设明细可绘制", periphBitmap is { Width: > 0, Height: > 0 } ? "yes" : "no", "yes");
+            form.StowMainTraceForTest();
+            Application.DoEvents();
+            CheckText("Trace 收纳后窗口隐藏", form.MainTraceOpenForTest ? "no" : "yes", "yes");
+            CheckText("Trace 收纳条可见", form.MainTraceDockVisibleForTest ? "yes" : "no", "yes");
+            form.OpenMainTraceForTest();
+            Application.DoEvents();
+            CheckText("Trace 收纳条可恢复", form.MainTraceOpenForTest ? "yes" : "no", "yes");
+            CheckText("Trace 恢复后收纳条隐藏", form.MainTraceDockVisibleForTest ? "yes" : "no", "no");
             form.CloseMainTraceForTest();
             Application.DoEvents();
             CheckText("主日志可关闭", form.MainTraceOpenForTest ? "yes" : "no", "no");

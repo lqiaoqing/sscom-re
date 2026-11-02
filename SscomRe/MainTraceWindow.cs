@@ -42,7 +42,6 @@ internal sealed class MainTraceWindow : Form
     private MainTraceDownlink? _selectedDownlink;
     private MainTraceTimelineItem? _selectedTimeline;
     private Rectangle _pauseRect;
-    private Rectangle _closeRect;
     private Rectangle _tabUpRect;
     private Rectangle _tabDownRect;
     private Rectangle _limitRect;
@@ -54,6 +53,10 @@ internal sealed class MainTraceWindow : Form
     private Rectangle _linkRect;
     private Rectangle _peripheralRect;
     private Rectangle _summaryRect;
+    private Rectangle _fullModeRect;
+    private Rectangle _compactModeRect;
+    private static bool _rememberCompact;
+    private bool _compact;
     private Rectangle _keyRect;
     private Rectangle _diagRect;
     private Rectangle _categoryRect;
@@ -68,11 +71,11 @@ internal sealed class MainTraceWindow : Form
         _snapshot = snapshot;
         _sourceLabel = sourceLabel;
         Text = "Trace监控";
-        FormBorderStyle = FormBorderStyle.SizableToolWindow;
+        FormBorderStyle = FormBorderStyle.Sizable;
         ShowInTaskbar = false;
         ShowIcon = false;
-        MinimizeBox = false;
-        MaximizeBox = false;
+        MinimizeBox = true;
+        MaximizeBox = true;
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         Font = new Font("Microsoft YaHei UI", 9F);
@@ -90,9 +93,10 @@ internal sealed class MainTraceWindow : Form
         _eventTimeFont = Theme.MonoFont(6.6F);
         _detailFont = Theme.MonoFont(7.2F);
         _chipFont = new Font(Font.FontFamily, 7F);
+        _compact = _rememberCompact;
         Theme.ApplyWindow(this);
         BackColor = Theme.Surface;
-        ClientSize = new Size(Theme.Scale(this, 900), Theme.Scale(this, 800));
+        ClientSize = new Size(Theme.Scale(this, 900), DesignClientHeight());
         var body = new Body(this) { Dock = DockStyle.Fill };
         Controls.Add(body);
         _timer.Tick += (_, _) => Tick();
@@ -121,6 +125,7 @@ internal sealed class MainTraceWindow : Form
     internal void CycleLimitForTest() => CycleLimit();
     internal void ShowDiagnosticForTest() => SetTimelineView(true);
     internal void ShowKeyForTest() => SetTimelineView(false);
+    internal void SetCompactForTest(bool compact) => SetCompact(compact);
     internal void ToggleCategoryMenuForTest()
     {
         _categoryMenuOpen = !_categoryMenuOpen;
@@ -160,11 +165,76 @@ internal sealed class MainTraceWindow : Form
     {
         base.OnShown(e);
         Size extra = Size - ClientSize;
-        MinimumSize = new Size(
-            Theme.Scale(this, 900) + extra.Width,
-            Theme.Scale(this, 800) + extra.Height);
+        Rectangle area = Screen.FromControl(this).WorkingArea;
+        int minW = Math.Min(Theme.Scale(this, 780) + extra.Width, Math.Max(420, area.Width));
+        int minH = Math.Min(Theme.Scale(this, 660) + extra.Height, Math.Max(360, area.Height));
+        MinimumSize = new Size(Math.Max(1, minW), Math.Max(1, minH));
+        if (Width > area.Width || Height > area.Height)
+            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
         _view = _snapshot();
         Tick();
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            const int WS_EX_TOOLWINDOW = 0x00000080;
+            const int WS_EX_APPWINDOW = 0x00040000;
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle &= ~WS_EX_TOOLWINDOW;
+            cp.ExStyle &= ~WS_EX_APPWINDOW;
+            return cp;
+        }
+    }
+
+    internal static bool Stowing { get; private set; }
+
+    private void Stow()
+    {
+        if (Stowing) return;
+        Stowing = true;
+        Form? owner = Owner;
+        try
+        {
+            // 先解除所属，否则这次最小化会被系统转给主窗口。
+            Owner = null;
+            Hide();
+        }
+        finally
+        {
+            if (owner is { IsDisposed: false })
+            {
+                Owner = owner;
+                if (owner.WindowState == FormWindowState.Minimized)
+                    owner.WindowState = FormWindowState.Normal;
+                owner.BeginInvoke(new Action(() =>
+                {
+                    if (!owner.IsDisposed && owner.WindowState == FormWindowState.Minimized)
+                        owner.WindowState = FormWindowState.Normal;
+                }));
+            }
+            Stowing = false;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_MINIMIZE = 0xF020;
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_MINIMIZE)
+        {
+            Stow();
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible && IsHandleCreated)
+            Invalidate(true);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -191,6 +261,11 @@ internal sealed class MainTraceWindow : Form
     private void Tick()
     {
         if (IsDisposed) return;
+        if (!Visible)
+        {
+            if (!_paused) _view = _snapshot();
+            return;
+        }
         if (!_paused)
         {
             MainTraceView next = _snapshot();
@@ -285,6 +360,16 @@ internal sealed class MainTraceWindow : Form
         }
     }
 
+    private int DesignClientHeight() => Theme.Scale(this, 800) - Theme.Scale(this, 28) * 2;
+
+    private void SetCompact(bool compact)
+    {
+        if (_compact == compact) return;
+        _compact = compact;
+        _rememberCompact = compact;
+        Invalidate(true);
+    }
+
     private void OnMessageWheel(int delta)
     {
         int count = Math.Min(MessageTotal(), _messageLimit);
@@ -303,14 +388,19 @@ internal sealed class MainTraceWindow : Form
 
     private void OnBodyClick(Point point)
     {
-        if (_closeRect.Contains(point))
-        {
-            Close();
-            return;
-        }
         if (_pauseRect.Contains(point))
         {
             TogglePause();
+            return;
+        }
+        if (_fullModeRect.Contains(point))
+        {
+            SetCompact(false);
+            return;
+        }
+        if (_compactModeRect.Contains(point))
+        {
+            SetCompact(true);
             return;
         }
         if (_tabUpRect.Contains(point))
@@ -530,19 +620,23 @@ internal sealed class MainTraceWindow : Form
             int gap = S(4);
             int width = Math.Max(S(500), Width - pad * 2);
             int y = topH + S(10);
+            _owner._linkRect = Rectangle.Empty;
             DrawTopBar(g, 0, 0, Width, topH, pad);
-            y = DrawDeviceInfo(g, pad, y, width) + gap;
+            y = (_owner._compact ? DrawCompactDevice(g, pad, y, width) : DrawDeviceInfo(g, pad, y, width)) + gap;
             int heroH = S(74);
             DrawHero(g, new Rectangle(pad, y, width, heroH));
             y += heroH + gap;
             DrawIncident(g, pad, y, width, S(22));
             y += S(22) + gap;
-            y = DrawSnapshots(g, pad, y, width, S(196)) + gap;
+            y = (_owner._compact
+                ? DrawCompactSnapshots(g, pad, y, width)
+                : DrawSnapshots(g, pad, y, width, S(196))) + gap;
             y = DrawPeripheral(g, pad, y, width, S(28)) + gap;
-            int bottomCardH = S(326);
+            int footerH = S(22);
+            int footerY = Math.Max(y + S(4), Height - footerH - S(2));
+            int bottomCardH = Math.Max(S(88), footerY - gap - y);
             DrawBottom(g, pad, y, width, bottomCardH);
-            y += bottomCardH + gap;
-            DrawFooter(g, pad, y, width);
+            DrawFooter(g, pad, footerY, width);
             if (_owner._categoryMenuOpen)
                 DrawCategoryMenu(g, width);
         }
@@ -619,16 +713,10 @@ internal sealed class MainTraceWindow : Form
             DrawText(g, "Trace监控", _owner._titleFont, new Rectangle(tx, y, S(100), height), Theme.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             int titleW = Measure("Trace监控", _owner._titleFont).Width;
-            DrawText(g, "MAIN TRACE · 状态、报文与业务事件", _owner._subFont,
-                new Rectangle(tx + titleW + S(8), y, S(230), height), Theme.Dim,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            int subtitleX = tx + titleW + S(8);
 
             int right = x + width - pad;
             int icon = S(20);
-            _owner._closeRect = new Rectangle(right - icon, y + (height - icon) / 2, icon, icon);
-            DrawText(g, "×", _owner._heroSubFont, _owner._closeRect, Theme.Dim,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-            right -= icon + S(4);
             _owner._pauseRect = new Rectangle(right - icon, y + (height - icon) / 2, icon, icon);
             DrawText(g, _owner._paused ? "▶" : "Ⅱ", _owner._subFont, _owner._pauseRect, Theme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
@@ -665,6 +753,137 @@ internal sealed class MainTraceWindow : Form
                 g.DrawPath(pen, path);
             DrawText(g, source, _owner._tinyFont, sourceRect, Theme.Dim,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            right -= sourceW + S(8);
+            DrawModeSwitch(g, ref right, y, height);
+            int subtitleW = right - S(8) - subtitleX;
+            if (subtitleW > S(12))
+                DrawText(g, "MAIN TRACE · 状态、报文与业务事件", _owner._subFont,
+                    new Rectangle(subtitleX, y, subtitleW, height), Theme.Dim,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                    | TextFormatFlags.EndEllipsis);
+        }
+
+        private void DrawModeSwitch(Graphics g, ref int right, int y, int height)
+        {
+            int fullW = Measure("完整", _owner._chipFont).Width + S(16);
+            int compactW = Measure("紧凑", _owner._chipFont).Width + S(16);
+            int modeH = S(22);
+            int modeW = fullW + compactW + S(4);
+            int modeX = right - modeW;
+            int modeY = y + (height - modeH) / 2;
+            var shell = new Rectangle(modeX, modeY, modeW, modeH);
+            using (var path = Theme.RoundedRect(shell, S(6)))
+            using (var brush = new SolidBrush(Theme.Field))
+            using (var pen = new Pen(Theme.Border, 1))
+            {
+                g.FillPath(brush, path);
+                g.DrawPath(pen, path);
+            }
+            var fullRect = new Rectangle(modeX + S(2), modeY + S(2), fullW, modeH - S(4));
+            var compactRect = new Rectangle(fullRect.Right, modeY + S(2), compactW, modeH - S(4));
+            _owner._fullModeRect = fullRect;
+            _owner._compactModeRect = compactRect;
+            DrawModeSegment(g, fullRect, "完整", !_owner._compact);
+            DrawModeSegment(g, compactRect, "紧凑", _owner._compact);
+            right = modeX - S(8);
+        }
+
+        private void DrawModeSegment(Graphics g, Rectangle rect, string text, bool selected)
+        {
+            if (selected)
+            {
+                using var path = Theme.RoundedRect(rect, S(4));
+                using var brush = new SolidBrush(Theme.WithAlpha(Theme.IsLight ? 28 : 36, Theme.Accent));
+                g.FillPath(brush, path);
+            }
+            DrawText(g, text, _owner._chipFont, rect, selected ? Theme.Accent : Theme.Dim,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        private int DrawCompactDevice(Graphics g, int x, int y, int width)
+        {
+            int h = S(32);
+            var rect = new Rectangle(x, y, width, h);
+            DrawCard(g, rect, Theme.Raised, Theme.BorderSoft);
+            MainTraceSnapshot s = _owner._view.Snapshot;
+            int pad = S(10);
+            string session = "会话 " + _owner._view.SessionClockText;
+            int sessionW = Measure(session, _owner._chipFont).Width;
+            int sessionX = rect.Right - pad - sessionW;
+            DrawText(g, session, _owner._chipFont, new Rectangle(sessionX, rect.Y, sessionW, rect.Height), Theme.Muted,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            string model = s.ModelText;
+            int modelW = Math.Min(S(120), Measure(model, _owner._bigFont).Width + S(2));
+            DrawText(g, model, _owner._bigFont, new Rectangle(rect.X + pad, rect.Y, modelW, rect.Height), Theme.Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            var parts = new List<string>();
+            if (s.Firmware.Length > 0) parts.Add(s.Firmware);
+            if (s.Bootloader.Length > 0) parts.Add("Boot " + s.Bootloader);
+            if (s.SocVersion.Length > 0) parts.Add("SoC " + s.SocVersion);
+            string firm = parts.Count == 0 ? "固件未观测" : string.Join(" · ", parts);
+            int firmX = rect.X + pad + modelW + S(10);
+            int firmW = Math.Max(0, sessionX - S(10) - firmX);
+            if (firmW > S(8))
+                DrawText(g, firm, _owner._chipFont, new Rectangle(firmX, rect.Y, firmW, rect.Height), Theme.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            return y + h;
+        }
+
+        private int DrawCompactSnapshots(Graphics g, int x, int y, int width)
+        {
+            int gap = S(10);
+            int h = S(32);
+            int cardW = (width - gap) / 2;
+            DrawSummaryLine(g, new Rectangle(x, y, cardW, h), "网络", NetworkSummary(_owner._view.Snapshot), true);
+            DrawSummaryLine(g, new Rectangle(x + cardW + gap, y, cardW, h), "定位", LocationSummary(), false);
+            return y + h;
+        }
+
+        private void DrawSummaryLine(Graphics g, Rectangle rect, string title, string detail, bool link)
+        {
+            DrawCard(g, rect, Theme.Raised, Theme.BorderSoft);
+            int pad = S(10);
+            int titleW = Measure(title, _owner._cardTitleFont).Width + S(8);
+            DrawText(g, title, _owner._cardTitleFont, new Rectangle(rect.X + pad, rect.Y, titleW, rect.Height), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            int detailX = rect.X + pad + titleW;
+            int detailRight = rect.Right - pad;
+            if (link)
+            {
+                const string linkText = "链路详情 ›";
+                int linkW = Measure(linkText, _owner._chipFont).Width;
+                int linkX = rect.Right - pad - linkW;
+                _owner._linkRect = new Rectangle(linkX - S(4), rect.Y + S(4), linkW + S(8), rect.Height - S(8));
+                DrawText(g, linkText, _owner._chipFont, new Rectangle(linkX, rect.Y, linkW, rect.Height), Theme.Accent,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                detailRight = linkX - S(8);
+            }
+            int detailW = Math.Max(0, detailRight - detailX);
+            if (detailW > S(8))
+                DrawText(g, detail, _owner._chipFont, new Rectangle(detailX, rect.Y, detailW, rect.Height), Theme.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+
+        private static string NetworkSummary(MainTraceSnapshot s)
+        {
+            var parts = new List<string>();
+            if (s.Operator.Length > 0) parts.Add(s.Operator);
+            if (s.AccessTech.Length > 0) parts.Add(s.AccessTech);
+            if (s.Sig.Length > 0) parts.Add("SIG " + s.Sig);
+            if (s.MqttState.Length > 0) parts.Add(s.MqttState);
+            return parts.Count == 0 ? "未观测" : string.Join(" · ", parts);
+        }
+
+        private string LocationSummary()
+        {
+            MainTraceSnapshot s = _owner._view.Snapshot;
+            string coord = _owner._view.Fix?.CoordinatesText ?? "";
+            if (coord.Length == 0 && s.CoordinatesText != "—") coord = s.CoordinatesText;
+            string power = s.BatteryPercent.Length > 0 ? "电量 " + s.BatteryPercent
+                : s.BatteryVoltage.Length > 0 ? s.BatteryVoltage : "";
+            if (coord.Length == 0 && power.Length == 0) return "未观测";
+            if (coord.Length == 0) return power;
+            return power.Length == 0 ? coord : coord + " · " + power;
         }
 
         private int DrawDeviceInfo(Graphics g, int x, int y, int width)
@@ -1102,6 +1321,20 @@ internal sealed class MainTraceWindow : Form
             return x + labelW + valueW;
         }
 
+        private void FitListCard(int height, out int toolbarH, out int detailH, out int listH, out int visible)
+        {
+            int rowH = S(28);
+            toolbarH = Math.Min(S(40), Math.Max(S(24), height / 5));
+            detailH = S(90);
+            listH = height - toolbarH - detailH;
+            if (listH < rowH)
+            {
+                detailH = Math.Max(S(36), height - toolbarH - rowH);
+                listH = Math.Max(0, height - toolbarH - detailH);
+            }
+            visible = listH < rowH ? 0 : listH / rowH;
+        }
+
         private void DrawBottom(Graphics g, int x, int y, int width, int cardH)
         {
             int gap = S(10);
@@ -1115,9 +1348,7 @@ internal sealed class MainTraceWindow : Form
         {
             DrawCard(g, rect, Theme.Raised, Theme.BorderSoft);
             int pad = S(11);
-            int toolbarH = S(40);
-            int detailH = S(90);
-            int listH = rect.Height - toolbarH - detailH;
+            FitListCard(rect.Height, out int toolbarH, out int detailH, out int listH, out int visibleRows);
             DrawMessageToolbar(g, rect, pad, toolbarH);
             var list = new Rectangle(rect.X + S(1), rect.Y + toolbarH, rect.Width - S(2), listH);
             _owner._messageListRect = list;
@@ -1127,8 +1358,8 @@ internal sealed class MainTraceWindow : Form
             int count = _owner._messageTab == MessageTab.Up ? _owner._view.Reports.Count : _owner._view.Downlinks.Count;
             int limit = Math.Min(count, _owner._messageLimit);
             int rowH = S(28);
-            int visible = Math.Max(1, listH / rowH);
-            _owner._messageVisibleRows = visible;
+            int visible = visibleRows;
+            _owner._messageVisibleRows = Math.Max(1, visible);
             int maxScroll = Math.Max(0, limit - visible);
             if (_owner._messageScroll > maxScroll) _owner._messageScroll = maxScroll;
             _owner._messageRects.Clear();
@@ -1400,16 +1631,14 @@ internal sealed class MainTraceWindow : Form
         {
             DrawCard(g, rect, Theme.Raised, Theme.BorderSoft);
             int pad = S(11);
-            int toolbarH = S(40);
-            int detailH = S(90);
-            int listH = rect.Height - toolbarH - detailH;
+            FitListCard(rect.Height, out int toolbarH, out int detailH, out int listH, out int visibleRows);
             DrawTimelineToolbar(g, rect, pad, toolbarH);
             var list = new Rectangle(rect.X + S(1), rect.Y + toolbarH, rect.Width - S(2), listH);
             _owner._timelineListRect = list;
             List<MainTraceTimelineItem> items = _owner.FilteredTimeline();
             int rowH = S(28);
-            int visible = Math.Max(1, listH / rowH);
-            _owner._timelineVisibleRows = visible;
+            int visible = visibleRows;
+            _owner._timelineVisibleRows = Math.Max(1, visible);
             int maxScroll = Math.Max(0, items.Count - visible);
             if (_owner._timelineScroll > maxScroll) _owner._timelineScroll = maxScroll;
             _owner._timelineRects.Clear();
