@@ -943,6 +943,7 @@ internal static class SelfTest
             FeedMt(mt, "encode report ok(925):" + json + "\r\n");
             FeedMt(mt, "mqtt publish enter ok topic=VS2310/866784060478296/report len=925\r\n");
             FeedMt(mt, "mqtt client 0 publish \"VS2310/866784060478296/report\" \"{}\" ok, msg_id=0, result=0\r\n");
+            FeedMt(mt, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1793239630 sync_to_server:1 state:2\r\n");
             FeedMt(mt, "gps payload pubilsh success\r\n");
             FeedMt(mt, "receive new cmd: {\"cmd\":\"SnapShot\"}\r\n");
             FeedMt(mt, "Mainstate WORKING Entered Event:1\r\n");
@@ -967,10 +968,12 @@ internal static class SelfTest
             CheckText("MT 快照变化事件", view.Events.Any(e => e.Text.Contains("模组 POWERSAVE → ACTIVATED")) ? "yes" : "no", "yes");
             CheckText("MT 门磁变化事件", view.Events.Any(e => e.Text.Contains("门磁 CLOSE → INVALID")) ? "yes" : "no", "yes");
             CheckText("MT 上报数", view.ReportCount.ToString(), "1");
-            CheckText("MT 上报成功", view.ReportSuccessCount + "/" + view.ReportUnobservedCount, "1/0");
+            CheckText("MT 上报成功", view.ReportSuccessCount + "/" + view.ReportPendingCount, "1/0");
+            CheckText("MT 成功率", view.ReportSuccessRateText + "/" + view.ReportSuccessRateDetailText, "100%/成功 1 / 编码 1");
             MainTraceReport report = view.LastReport!;
             CheckText("MT 上报字节/JSON", report.Bytes + "/" + report.JsonComplete, "925/True");
             CheckText("MT 上报结果", report.Outcome.ToString(), "Success");
+            CheckText("MT 上报采样时间", report.SampleTime.ToString(), "1793239630");
             CheckText("MT 上报网络", report.Band + "/" + report.Lac + "/" + report.Cid, "LTE BAND 5/30593/125339411");
             CheckText("MT 上报传感器", report.ThsText + "/" + report.DoorCount, "27.8 °C / 67%/2");
             CheckText("MT 上报脱敏", report.MaskedIccid, "8933…6419");
@@ -1002,10 +1005,54 @@ internal static class SelfTest
             FeedMt(mt, "mqtt client 0 publish \"VS2310/866784060478296/report\" \"{}\" ok, msg_id=1, result=0\r\n");
             FeedMt(mt, snap1 + "\r\n");
             view = mt.Snapshot();
-            CheckText("MT 第二次上报结果未观测", view.LastReport!.Outcome.ToString(), "ApiReturned");
-            CheckText("MT 结果未观测计数", view.ReportUnobservedCount.ToString(), "1");
-            CheckText("MT 未观测告警", view.Alerts.Any(a => a.Contains("业务成功日志未观测")) ? "yes" : "no", "yes");
-            CheckText("MT 发布链路告警", view.LinkStages[4].State.ToString(), "Warning");
+            CheckText("MT 第二次上报待确认", view.LastReport!.Outcome.ToString(), "ApiReturned");
+            CheckText("MT 待确认计数", view.ReportPendingCount.ToString(), "1");
+            CheckText("MT 两次上报成功率", view.ReportSuccessRateText, "50%");
+            CheckText("MT 待确认告警", view.Alerts.Any(a => a.Contains("最近上报等待存点确认")) ? "yes" : "no", "yes");
+            CheckText("MT 发布链路待确认", view.LinkStages[4].State.ToString(), "Active");
+
+            var mtSync = new MainTraceParser();
+            FeedMt(mtSync, "encode report ok(100):{\"t\":1234567890}\r\n");
+            FeedMt(mtSync, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1234567890 sync_to_server:0 state:2\r\n");
+            mtSync.FlushPendingForTest();
+            view = mtSync.Snapshot();
+            CheckText("MT 只存点未同步", view.LastReport!.Outcome.ToString(), "Encoded");
+            CheckText("MT 只存点无成功率", view.ReportSuccessRateText, "—");
+            FeedMt(mtSync, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1234567890 sync_to_server:1 state:2\r\n");
+            mtSync.FlushPendingForTest();
+            view = mtSync.Snapshot();
+            CheckText("MT 存点同步成功", view.LastReport!.Outcome.ToString(), "Success");
+            CheckText("MT 存点同步成功率", view.ReportSuccessRateText, "100%");
+            FeedMt(mtSync, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1234567891 sync_to_server:1 state:2\r\n");
+            mtSync.FlushPendingForTest();
+            view = mtSync.Snapshot();
+            CheckText("MT 其他存点不误配", view.ReportSuccessCount.ToString(), "1");
+
+            var mtOutOfOrder = new MainTraceParser();
+            FeedMt(mtOutOfOrder, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1234567892 sync_to_server:1 state:2\r\n");
+            FeedMt(mtOutOfOrder, "encode report ok(100):{\"t\":1234567892}\r\n");
+            mtOutOfOrder.FlushPendingForTest();
+            view = mtOutOfOrder.Snapshot();
+            CheckText("MT 同步先于编码也可确认", view.LastReport!.Outcome.ToString(), "Success");
+
+            var mtRate = new MainTraceParser();
+            FeedMt(mtRate, "encode report ok(100):{\"t\":1793584125}\r\n");
+            FeedMt(mtRate, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1793584125 sync_to_server:1 state:2\r\n");
+            mtRate.FlushPendingForTest();
+            FeedMt(mtRate, "encode report ok(101):{\"t\":1793584245}\r\n");
+            FeedMt(mtRate, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:1793584245 sync_to_server:1 state:2\r\n");
+            mtRate.FlushPendingForTest();
+            view = mtRate.Snapshot();
+            CheckText("MT 存点间隔样本", view.ReportIntervalSampleCount.ToString(), "2");
+            CheckText("MT 存点间隔", view.ReportIntervalAverageText + "/" + view.ReportIntervalMaxText, "2m 00s/2m 00s");
+
+            var mtNoSync = new MainTraceParser();
+            FeedMt(mtNoSync, "encode report ok(100):{\"t\":1793584125}\r\n");
+            FeedMt(mtNoSync, "gps payload pubilsh success\r\n");
+            mtNoSync.FlushPendingForTest();
+            view = mtNoSync.Snapshot();
+            CheckText("MT 仅发布日志不确认成功", view.LastReport!.Outcome.ToString(), "Encoded");
+            CheckText("MT 仅发布日志成功率", view.ReportSuccessRateText, "—");
 
             int before = mt.Snapshot().SnapshotCount;
             mt.Push(new byte[] { 0x00, 0x01, 0x02, 0x03 });
@@ -1037,6 +1084,7 @@ internal static class SelfTest
             CheckText("MT 数值状态快照不计状态", numericView.Snapshot.MainState + "/" + numericView.Snapshot.SubState, "WORKING/IDLE");
             CheckText("MT 数值状态快照计入失败", numericView.MalformedSnapshots.ToString(), "1");
 
+            view = mt.Snapshot();
             CheckText("MT TPMS 原值解析",
                 view.Tpms.Count + "/" + view.Tpms[0].Type + "/" + view.Tpms[0].AlarmRaw, "1/4/4");
             CheckText("MT 会话时钟格式",

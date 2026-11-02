@@ -108,7 +108,7 @@ internal sealed class MainTraceWindow : Form
             return s.MainState + "/" + s.SubState + "|" + s.Model + "|" + s.DoorState + "|"
                    + _view.SnapshotCount + "/" + _view.MalformedSnapshots + "|"
                    + (r is null ? "no-report" : r.Bytes + ":" + r.Outcome) + "|"
-                   + _view.ReportSuccessCount + "/" + _view.ReportUnobservedCount + "|"
+                   + _view.ReportSuccessCount + "/" + _view.ReportPendingCount + "|"
                    + _view.DownlinkMessageCount + "|" + _view.TxCount + "|" + _view.Timeline.Count;
         }
     }
@@ -553,12 +553,16 @@ internal sealed class MainTraceWindow : Form
             string left = _owner._sourceLabel();
             if (left.Length == 0) left = "COM · 921600 · Main Trace";
             int alertCount = view.TimelineCounts.Alert;
-            string mid = "已观察 " + view.PublishSuccessLogCount + " 条发布成功日志 · "
-                         + view.ReportUnlinkedCount + " 未关联 · " + alertCount + " 异常";
+            string mid = view.ReportCount == 0
+                ? "暂无上报 · " + alertCount + " 异常"
+                : "成功 " + view.ReportSuccessCount + "/" + view.ReportCount
+                  + " · 待确认 " + view.ReportPendingCount
+                  + (view.ReportFailedCount > 0 ? " · 失败 " + view.ReportFailedCount : "")
+                  + " · " + alertCount + " 异常";
             string logText = "原始日志 ›";
             int logW = Measure(logText, _owner._detailFont).Width;
             string pillText = "会话摘要";
-            string rateText = "成功率 " + view.ConfirmedSuccessRateText;
+            string rateText = "成功率 " + view.ReportSuccessRateText;
             int pillW = Measure(pillText, _owner._chipFont).Width
                         + Measure(rateText, _owner._tinyFont).Width + S(38);
             int pillH = S(15);
@@ -1289,9 +1293,9 @@ internal sealed class MainTraceWindow : Form
             {
                 (state, stateColor) = report.Outcome switch
                 {
-                    MainTraceReportOutcome.Success or MainTraceReportOutcome.ApiReturned
-                        or MainTraceReportOutcome.Failed => ("未关联", Slate),
-                    MainTraceReportOutcome.Submitted => ("已提交", Blue),
+                    MainTraceReportOutcome.Success => ("成功", Theme.Green),
+                    MainTraceReportOutcome.Failed => ("失败", Theme.Danger),
+                    MainTraceReportOutcome.ApiReturned or MainTraceReportOutcome.Submitted => ("已发布", Blue),
                     _ => ("已编码", Theme.Dim),
                 };
             }
@@ -1323,21 +1327,29 @@ internal sealed class MainTraceWindow : Form
                 header = report.EncodedAt.ToString("HH:mm:ss") + " · report · 位置报文";
                 (result, resultColor) = report.Outcome switch
                 {
-                    MainTraceReportOutcome.Submitted => ("已提交 · 结果未关联", Blue),
-                    MainTraceReportOutcome.Encoded or MainTraceReportOutcome.Pending => ("已编码 · 结果未关联", Theme.Dim),
-                    MainTraceReportOutcome.Failed => ("失败日志 · 未关联", Slate),
-                    _ => ("结果未关联", Slate),
+                    MainTraceReportOutcome.Success => ("成功 · 存点时间戳匹配", Theme.Green),
+                    MainTraceReportOutcome.Failed => ("发布失败", Theme.Danger),
+                    MainTraceReportOutcome.ApiReturned or MainTraceReportOutcome.Submitted =>
+                        ("已发布 · 等待存点确认", Blue),
+                    MainTraceReportOutcome.Encoded or MainTraceReportOutcome.Pending =>
+                        ("已编码 · 等待发布", Theme.Dim),
+                    _ => ("等待结果", Theme.Dim),
                 };
                 payload = report.MaskedPayload.Length > 0 ? report.MaskedPayload : "（payload 未观测）";
-                evidence = "本会话已观察 MQTT 发布成功 " + view.PublishSuccessLogCount
-                           + " · 固件收尾 " + view.TailLogCount
-                           + " · 未关联 " + view.ReportUnlinkedCount;
+                evidence = "本会话 成功 " + view.ReportSuccessCount + "/" + view.ReportCount
+                           + " · 待确认 " + view.ReportPendingCount
+                           + (report.SampleTime is not null ? " · 存点 " + report.SampleTimeText : "");
                 note = report.Outcome switch
                 {
-                    MainTraceReportOutcome.Failed => "已观察失败日志，但未能与本报文唯一关联；未关联不等于失败。",
-                    MainTraceReportOutcome.Submitted => "已提交；未观察到可唯一关联的发布结果。",
-                    MainTraceReportOutcome.Encoded or MainTraceReportOutcome.Pending => "已编码；结果日志尚未观察或无法唯一关联。",
-                    _ => "结果日志未能与本报文唯一关联；成功率见会话摘要。",
+                    MainTraceReportOutcome.Success =>
+                        "存点 time 与报文 t 一致，判定推送成功；云端回执未观测。",
+                    MainTraceReportOutcome.Failed =>
+                        "已观察发布失败日志；若同一 t 后续同步成功，以成功为准。",
+                    MainTraceReportOutcome.ApiReturned or MainTraceReportOutcome.Submitted =>
+                        "已发布；等待同一 t 的 sync_to_server:1 存点记录。",
+                    MainTraceReportOutcome.Encoded or MainTraceReportOutcome.Pending =>
+                        "已编码；等待发布和 sync_to_server:1 存点记录。",
+                    _ => "等待结果。",
                 };
             }
             else if (downlink is not null)
@@ -1696,7 +1708,6 @@ internal sealed class MainTraceWindow : Form
 
         private Color Blue => Theme.IsLight ? Color.FromArgb(21, 101, 192) : Color.FromArgb(120, 172, 255);
         private Color Purple => Theme.IsLight ? Color.FromArgb(106, 63, 181) : Color.FromArgb(199, 146, 234);
-        private Color Slate => Theme.IsLight ? Color.FromArgb(82, 103, 122) : Color.FromArgb(157, 182, 196);
 
         private static string Dash(string value) => value.Length > 0 ? value : "—";
 

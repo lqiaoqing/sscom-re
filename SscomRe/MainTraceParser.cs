@@ -331,6 +331,7 @@ internal sealed record MainTraceReport
     public string MaskedPayload { get; init; } = "";
     public string Raw { get; init; } = "";
     public bool JsonComplete { get; init; }
+    public long? SampleTime { get; init; }
     public double? SocPower { get; init; }
 
     public double? BatteryVoltage { get; init; }
@@ -356,13 +357,14 @@ internal sealed record MainTraceReport
     public DateTime? ApiAt { get; init; }
     public bool BusinessSuccess { get; init; }
     public DateTime? BusinessSuccessAt { get; init; }
+    public string SuccessSource { get; init; } = "";
     public bool Failed { get; init; }
     public string Failure { get; init; } = "";
 
     public bool HasApi => ApiResult.Length > 0;
     public MainTraceReportOutcome Outcome =>
-        Failed ? MainTraceReportOutcome.Failed
-        : BusinessSuccess ? MainTraceReportOutcome.Success
+        BusinessSuccess ? MainTraceReportOutcome.Success
+        : Failed ? MainTraceReportOutcome.Failed
         : HasApi ? MainTraceReportOutcome.ApiReturned
         : SubmittedAt is not null ? MainTraceReportOutcome.Submitted
         : JsonComplete ? MainTraceReportOutcome.Encoded
@@ -370,23 +372,27 @@ internal sealed record MainTraceReport
 
     public string OutcomeText => Outcome switch
     {
-        MainTraceReportOutcome.Success => "业务成功日志",
-        MainTraceReportOutcome.ApiReturned => "API 已返回 · 业务成功未观测",
-        MainTraceReportOutcome.Submitted => "已提交 · 结果未观测",
+        MainTraceReportOutcome.Success => "存点同步成功",
+        MainTraceReportOutcome.ApiReturned => "已发布 · 等待存点确认",
+        MainTraceReportOutcome.Submitted => "已发布 · 等待存点确认",
         MainTraceReportOutcome.Failed => "发布失败",
-        MainTraceReportOutcome.Encoded => "编码完成 · 未提交",
+        MainTraceReportOutcome.Encoded => "编码完成 · 等待发布",
         _ => "编码中",
     };
 
     public string OutcomeShortText => Outcome switch
     {
-        MainTraceReportOutcome.Success => "业务成功日志",
-        MainTraceReportOutcome.ApiReturned => "结果未观测",
-        MainTraceReportOutcome.Submitted => "已提交",
+        MainTraceReportOutcome.Success => "成功",
+        MainTraceReportOutcome.ApiReturned => "已发布",
+        MainTraceReportOutcome.Submitted => "已发布",
         MainTraceReportOutcome.Failed => "失败",
         MainTraceReportOutcome.Encoded => "已编码",
         _ => "编码中",
     };
+
+    public string SampleTimeText => SampleTime is long sample
+        ? DateTimeOffset.FromUnixTimeSeconds(sample).ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture)
+        : "未观测";
 
     public string MaskedIccid => MaskIccid(Iccid);
 
@@ -472,17 +478,26 @@ internal sealed record MainTraceView
     public int ReportCount => Reports.Count;
     public int DownlinkMessageCount => Downlinks.Count;
     public int ReportSuccessCount => Reports.Count(report => report.BusinessSuccess);
-    public int ReportUnobservedCount =>
-        Reports.Count(report => report.Outcome == MainTraceReportOutcome.ApiReturned);
+    public int ReportPublishedCount =>
+        Reports.Count(report => report.SubmittedAt is not null || report.HasApi);
+    public int ReportFailedCount => Reports.Count(report => report.Failed && !report.BusinessSuccess);
+    public int ReportPendingCount => Reports.Count(report => !report.BusinessSuccess && !report.Failed);
+    public int ReportJsonCompleteCount => Reports.Count(report => report.JsonComplete);
 
-    public int PublishSuccessLogCount => Reports.Count(report => report.HasApi || report.BusinessSuccess);
-    public int TailLogCount => Reports.Count(report => report.BusinessSuccess);
-    public int ReportFailedCount => Reports.Count(report => report.Failed);
-    public int ReportUnlinkedCount =>
-        Reports.Count(report => report.HasApi || report.BusinessSuccess || report.Failed);
-    public int ReportPendingCount =>
-        Reports.Count(report => !report.HasApi && !report.BusinessSuccess && !report.Failed);
-    public string ConfirmedSuccessRateText => "—";
+    public string ReportSuccessRateText
+    {
+        get
+        {
+            if (ReportCount == 0 || (ReportSuccessCount == 0 && ReportFailedCount == 0)) return "—";
+            int percent = (int)Math.Round(ReportSuccessCount * 100.0 / ReportCount);
+            return percent.ToString(CultureInfo.InvariantCulture) + "%";
+        }
+    }
+
+    public string ReportSuccessRateDetailText => ReportCount == 0
+        ? "等待上报"
+        : "成功 " + ReportSuccessCount.ToString(CultureInfo.InvariantCulture)
+          + " / 编码 " + ReportCount.ToString(CultureInfo.InvariantCulture);
 
     public string ReportIntervalAverageText
     {
@@ -508,7 +523,8 @@ internal sealed record MainTraceView
     {
         get
         {
-            int count = Reports.Count(report => (report.ApiAt ?? report.BusinessSuccessAt) is not null);
+            int count = Reports.Count(report => report.BusinessSuccess
+                && (report.SampleTime is not null || report.BusinessSuccessAt is not null));
             return Math.Max(0, count);
         }
     }
@@ -539,7 +555,10 @@ internal sealed record MainTraceView
 
     private DateTime[] ReportSuccessTimes() =>
         Reports
-            .Select(report => report.ApiAt ?? report.BusinessSuccessAt)
+            .Where(report => report.BusinessSuccess)
+            .Select(report => report.SampleTime is long sample
+                ? DateTimeOffset.FromUnixTimeSeconds(sample).UtcDateTime
+                : report.BusinessSuccessAt)
             .Where(time => time is not null)
             .Select(time => time!.Value)
             .OrderBy(time => time)
@@ -598,6 +617,7 @@ internal sealed class MainTraceParser
 {
     private const int MaxEvents = 300;
     private const int MaxReports = 200;
+    private const int MaxSyncedSamples = 128;
     private const int MaxCurrentChars = 64 * 1024;
     private const int MaxLineChars = 16 * 1024;
 
@@ -616,6 +636,12 @@ internal sealed class MainTraceParser
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex BoundPattern = new(
         @"bound\s*=\s*(\d+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex TrailTimePattern = new(
+        @"\btime:(\d{6,})\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex TrailSyncPattern = new(
+        @"sync_to_server\s*:\s*(\d+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex JsonSampleTimePattern = new(
+        "\"t\"\\s*:\\s*(\\d+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly object _gate = new();
     private readonly StringBuilder _line = new();
@@ -623,6 +649,8 @@ internal sealed class MainTraceParser
     private readonly List<MainTraceEvent> _events = new();
     private readonly List<MainTraceReport> _reports = new();
     private readonly List<MainTraceDownlink> _downlinks = new();
+    private readonly HashSet<long> _syncedSampleTimes = new();
+    private readonly Queue<long> _syncedSampleOrder = new();
     private readonly Dictionary<string, int> _socErrors = new(StringComparer.Ordinal);
     private readonly JavaScriptSerializer _json = new()
     {
@@ -660,6 +688,7 @@ internal sealed class MainTraceParser
     private int _mqttRetryCount;
     private int _mqttReconnectCount;
     private bool _mqttDisconnected;
+    private long? _lastSyncedSampleTime;
     private int _qhttpOkCount;
     private int _qhttpErrCount;
     private int _timelineReportTotal;
@@ -697,6 +726,9 @@ internal sealed class MainTraceParser
             _events.Clear();
             _reports.Clear();
             _downlinks.Clear();
+            _syncedSampleTimes.Clear();
+            _syncedSampleOrder.Clear();
+            _lastSyncedSampleTime = null;
             _socErrors.Clear();
             _snapshot = MainTraceSnapshot.Empty;
             _lastCharTick = 0;
@@ -1283,6 +1315,11 @@ internal sealed class MainTraceParser
         DateTime now = DateTime.Now;
         long tick = Stopwatch.GetTimestamp();
 
+        if (text.IndexOf("tracker_system_print_trail_point", StringComparison.Ordinal) >= 0)
+        {
+            ParseTrailPoint(text, now);
+            return;
+        }
         if (text.IndexOf("System Restarting", StringComparison.OrdinalIgnoreCase) >= 0)
         {
             ResetRuntimeAfterRestart();
@@ -1641,9 +1678,17 @@ internal sealed class MainTraceParser
             && text.IndexOf("failed", StringComparison.OrdinalIgnoreCase) < 0)
         {
             string api = ReadApiResult(text);
-            MainTraceReport? report = FindReport(r => !r.HasApi && !r.Failed, 30, now);
+            long? sampleTime = ReadSampleTime(text);
+            MainTraceReport? report = sampleTime is long sample
+                ? _reports.FirstOrDefault(item => item.SampleTime == sample)
+                : FindReport(r => !r.HasApi && !r.Failed, 30, now);
             if (report is not null)
-                ReplaceReport(report, report with { ApiResult = api, ApiAt = now });
+                ReplaceReport(report, report with
+                {
+                    ApiResult = api,
+                    ApiAt = now,
+                    SubmittedAt = report.SubmittedAt ?? now,
+                });
             AddEvent(MainTraceEventKind.Report, "发布 API 返回 " + api, "固件观察", raw);
             return;
         }
@@ -1651,11 +1696,13 @@ internal sealed class MainTraceParser
         if (text.IndexOf("gps payload pubilsh success", StringComparison.Ordinal) >= 0
             || text.IndexOf("gps payload publish success", StringComparison.Ordinal) >= 0)
         {
-            MainTraceReport? report = FindReport(r => !r.BusinessSuccess && !r.Failed, 30, now);
-            if (report is not null)
-                ReplaceReport(report, report with { BusinessSuccess = true, BusinessSuccessAt = now });
+            MainTraceReport? report = _lastSyncedSampleTime is long sample
+                ? _reports.FirstOrDefault(item => item.SampleTime == sample && item.BusinessSuccess)
+                : null;
+            bool matched = report?.BusinessSuccessAt is DateTime syncedAt
+                           && (now - syncedAt).TotalSeconds <= 30;
             AddEvent(MainTraceEventKind.Report,
-                report is null ? "业务成功日志 · 未匹配到上报" : "业务成功日志 · " + report.Bytes + " B",
+                matched ? "发布成功日志 · 存点时间戳匹配" : "发布成功日志 · 等待存点确认",
                 "固件观察", raw);
             return;
         }
@@ -1666,7 +1713,10 @@ internal sealed class MainTraceParser
             || text.IndexOf("encode report failed", StringComparison.OrdinalIgnoreCase) >= 0
             || text.IndexOf("report payload too large", StringComparison.OrdinalIgnoreCase) >= 0)
         {
-            MainTraceReport? report = FindReport(r => !r.Failed, 30, now);
+            long? sampleTime = ReadSampleTime(text);
+            MainTraceReport? report = sampleTime is long sample
+                ? _reports.FirstOrDefault(item => item.SampleTime == sample)
+                : FindReport(r => !r.Failed, 30, now);
             string failure = Short(text, 100);
             if (report is not null)
                 ReplaceReport(report, report with { Failed = true, Failure = failure });
@@ -1693,6 +1743,49 @@ internal sealed class MainTraceParser
         }
     }
 
+    private void ParseTrailPoint(string text, DateTime now)
+    {
+        Match timeMatch = TrailTimePattern.Match(text);
+        Match syncMatch = TrailSyncPattern.Match(text);
+        if (!timeMatch.Success || !syncMatch.Success) return;
+        if (!long.TryParse(timeMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                out long sampleTime) || sampleTime <= 0) return;
+        if (syncMatch.Groups[1].Value != "1") return;
+        RememberSyncedSample(sampleTime);
+        _lastSyncedSampleTime = sampleTime;
+        MarkReportSuccess(sampleTime, now);
+    }
+
+    private void MarkReportSuccess(long sampleTime, DateTime now)
+    {
+        MainTraceReport? report = _reports.FirstOrDefault(item => item.SampleTime == sampleTime);
+        if (report is null || report.BusinessSuccess) return;
+        ReplaceReport(report, report with
+        {
+            BusinessSuccess = true,
+            BusinessSuccessAt = now,
+            SuccessSource = "存点时间戳匹配",
+        });
+    }
+
+    private void RememberSyncedSample(long sampleTime)
+    {
+        if (_syncedSampleTimes.Add(sampleTime))
+            _syncedSampleOrder.Enqueue(sampleTime);
+        while (_syncedSampleOrder.Count > MaxSyncedSamples)
+            _syncedSampleTimes.Remove(_syncedSampleOrder.Dequeue());
+    }
+
+    private static long? ReadSampleTime(string text)
+    {
+        Match match = JsonSampleTimePattern.Match(text);
+        if (!match.Success) return null;
+        return long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out long sampleTime) && sampleTime > 0
+            ? sampleTime
+            : null;
+    }
+
     private MainTraceReport BuildReport(DateTime now, long tick, int bytes, string json, string raw)
     {
         var report = new MainTraceReport
@@ -1709,9 +1802,13 @@ internal sealed class MainTraceParser
         {
             object? root = _json.DeserializeObject(json);
             if (root is not Dictionary<string, object> obj) return report with { JsonComplete = false };
+            long? sampleTime = Number(Path(obj, "t")) is double rawSample && rawSample > 0
+                ? (long)Math.Round(rawSample)
+                : null;
             report = report with
             {
                 JsonComplete = true,
+                SampleTime = sampleTime,
                 BatteryVoltage = Number(Path(obj, "sta", "bat")),
                 BatteryPercent = Number(Path(obj, "sta", "soc")),
                 DoorStatus = Number(Path(obj, "sta", "doorStatus")),
@@ -1733,6 +1830,15 @@ internal sealed class MainTraceParser
             };
             List<MainTraceTpmsInfo> tpms = ParseTpms(Path(obj, "sensor", "bleTpms"), now);
             if (tpms.Count > 0) _tpms = tpms;
+            if (sampleTime is long confirmedSample && _syncedSampleTimes.Contains(confirmedSample))
+            {
+                report = report with
+                {
+                    BusinessSuccess = true,
+                    BusinessSuccessAt = now,
+                    SuccessSource = "存点时间戳匹配",
+                };
+            }
         }
         catch (Exception)
         {
@@ -1800,9 +1906,9 @@ internal sealed class MainTraceParser
             DateTime when = report.BusinessSuccessAt ?? report.ApiAt ?? report.SubmittedAt ?? report.EncodedAt;
             string result = report.Outcome switch
             {
-                MainTraceReportOutcome.Success or MainTraceReportOutcome.ApiReturned => "结果未关联",
-                MainTraceReportOutcome.Submitted => "已提交 · 结果未关联",
-                MainTraceReportOutcome.Failed => "失败日志 · 未关联",
+                MainTraceReportOutcome.Success => "成功",
+                MainTraceReportOutcome.ApiReturned or MainTraceReportOutcome.Submitted => "已发布 · 待存点确认",
+                MainTraceReportOutcome.Failed => "失败",
                 MainTraceReportOutcome.Encoded => "已编码",
                 _ => "编码中",
             };
@@ -1810,13 +1916,13 @@ internal sealed class MainTraceParser
             string evidence = report.Outcome switch
             {
                 MainTraceReportOutcome.Success =>
-                    "MQTT 发布成功 / 固件收尾日志 · 未能唯一关联",
+                    "存点 " + report.SampleTimeText + " · time=t 匹配",
                 MainTraceReportOutcome.ApiReturned =>
-                    "发布结果日志 · 未能唯一关联",
+                    "发布 API 返回 · 等待存点 t=" + report.SampleTimeText,
                 MainTraceReportOutcome.Failed => "publish failed · " + report.Failure,
                 MainTraceReportOutcome.Submitted =>
-                    "mqtt publish enter ok · " + report.Topic,
-                MainTraceReportOutcome.Encoded => "encode report ok(" + report.Bytes + ")",
+                    "mqtt publish enter ok · 等待存点 t=" + report.SampleTimeText,
+                MainTraceReportOutcome.Encoded => "encode report ok(" + report.Bytes + ") · 待存点",
                 _ => "encode report ok(" + report.Bytes + ")",
             };
             items.Add(new MainTraceTimelineItem(when, report.EncodedTick, MainTraceEventKind.Report,
@@ -1916,8 +2022,10 @@ internal sealed class MainTraceParser
         if (_doorInvalidSnapshots > 0)
             alerts.Add("DOOR INVALID ×" + _doorInvalidSnapshots.ToString(CultureInfo.InvariantCulture) + "（历史）");
         if (last is not null && last.Outcome == MainTraceReportOutcome.ApiReturned)
-            alerts.Add("最近上报业务成功日志未观测");
-        else if (last is not null && last.Failed)
+            alerts.Add("最近上报等待存点确认");
+        else if (last is not null && last.Outcome == MainTraceReportOutcome.Submitted)
+            alerts.Add("最近上报等待存点确认");
+        else if (last is not null && last.Failed && !last.BusinessSuccess)
             alerts.Add("最近上报失败");
         if (last is not null && !last.JsonComplete)
             alerts.Add("最近上报 JSON 未完整");
@@ -1972,12 +2080,15 @@ internal sealed class MainTraceParser
 
         string publishValue = report is null ? "等待" : report.Bytes + " B";
         string publishSub = report is null ? "上报"
-            : report.BusinessSuccess ? "业务成功日志"
-            : report.HasApi ? "API 已返回" : report.OutcomeText;
+            : report.BusinessSuccess ? "存点同步成功"
+            : report.Failed ? "发布失败"
+            : report.SubmittedAt is not null || report.HasApi ? "已发布 · 待存点确认"
+            : report.OutcomeText;
         MainTraceLinkState publishState = report is null ? MainTraceLinkState.Unobserved
             : report.BusinessSuccess ? MainTraceLinkState.Observed
             : report.Failed ? MainTraceLinkState.Warning
-            : MainTraceLinkState.Warning;
+            : report.SubmittedAt is not null || report.HasApi ? MainTraceLinkState.Active
+            : MainTraceLinkState.Unobserved;
         stages.Add(new("最近发布", publishValue, publishSub, publishState));
         stages.Add(new("云端", "未观测", "无回执", MainTraceLinkState.Unobserved));
         return stages;

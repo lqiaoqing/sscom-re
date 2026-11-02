@@ -8,7 +8,8 @@ namespace SscomRe;
 internal static class MainTraceHarness
 {
     private static readonly Regex StylePattern = new("<style[\\s\\S]*?</style>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex TagPattern = new("<[^>]+>", RegexOptions.Compiled);
+    // 只匹配真正的 HTML 标签；日志里的 <5km/h) 不能当作标签跨行吞掉后续报文。
+    private static readonly Regex TagPattern = new("<\\/?[A-Za-z][^>]*>", RegexOptions.Compiled);
     private static readonly Regex PrefixPattern = new(
         @"^\[(\d\d:\d\d:\d\d\.\d\d\d)\](收←◆|发→◇)", RegexOptions.Compiled);
 
@@ -38,7 +39,9 @@ internal static class MainTraceHarness
             {
                 for (int i = 0; i < 5; i++)
                 {
-                    Feed(uiParser, "encode report ok(" + (900 + i) + "):{\"sta\":{\"doorStatus\":0}}\r\n");
+                    long sample = 1793584125 + i * 120L;
+                    Feed(uiParser, "encode report ok(" + (900 + i) + "):{\"sta\":{\"doorStatus\":0},\"t\":" + sample + "}\r\n");
+                    Feed(uiParser, "[INFO] .\\Tracker\\trackerSystem.c(1070) tracker_system_print_trail_point: time:" + sample + " sync_to_server:1 state:2\r\n");
                     Feed(uiParser, "mqtt publish enter ok topic=VS2310/866784060478296/report len=" + (900 + i) + "\r\n");
                     Feed(uiParser, "mqtt client 0 publish \"t\" \"{}\" ok, msg_id=" + i + ", result=0\r\n");
                     Feed(uiParser, "gps payload pubilsh success\r\n");
@@ -88,13 +91,13 @@ internal static class MainTraceHarness
         Console.WriteLine("rawTail=" + (view.Snapshot.Raw.Length > 180 ? view.Snapshot.Raw.Substring(view.Snapshot.Raw.Length - 180) : view.Snapshot.Raw));
         Console.WriteLine($"snapshots={view.SnapshotCount} malformed={view.MalformedSnapshots} logical={view.LogicalMessageCount} events={view.EventCount} tx={view.TxCount} downlink={view.DownlinkCount}");
         Console.WriteLine($"socErrSnapshots={view.SocErrorSnapshots} doorInvalid={view.DoorInvalidSnapshots} socSummary={view.SocErrorSummary}");
-        Console.WriteLine($"reports={view.ReportCount} success={view.ReportSuccessCount} unobserved={view.ReportUnobservedCount}");
+        Console.WriteLine($"reports={view.ReportCount} success={view.ReportSuccessCount} pending={view.ReportPendingCount} rate={view.ReportSuccessRateText}");
         MainTraceReport? last = view.LastReport;
         if (last is not null)
-            Console.WriteLine($"lastReport bytes={last.Bytes} json={last.JsonComplete} outcome={last.Outcome} text={last.OutcomeText} api={last.ApiResult} topic={last.Topic} door={last.DoorStatus} band={last.Band} lac={last.Lac} cid={last.Cid} ths={last.ThsText} doors={last.DoorCount}");
+            Console.WriteLine($"lastReport bytes={last.Bytes} json={last.JsonComplete} outcome={last.Outcome} text={last.OutcomeText} sample={last.SampleTime} api={last.ApiResult} topic={last.Topic} door={last.DoorStatus} band={last.Band} lac={last.Lac} cid={last.Cid} ths={last.ThsText} doors={last.DoorCount}");
         Console.WriteLine("reportsDetail=");
         foreach (MainTraceReport report in view.Reports)
-            Console.WriteLine($"  {report.EncodedAt:HH:mm:ss.fff} {report.Bytes}B json={report.JsonComplete} success={report.BusinessSuccess} api=[{report.ApiResult}] failed={report.Failed} topic={report.Topic}");
+            Console.WriteLine($"  {report.EncodedAt:HH:mm:ss.fff} {report.Bytes}B json={report.JsonComplete} success={report.BusinessSuccess} sample={report.SampleTime} api=[{report.ApiResult}] failed={report.Failed} topic={report.Topic}");
         Console.WriteLine("alerts=" + string.Join(" | ", view.Alerts));
         Console.WriteLine("links=" + string.Join(" | ",
             view.LinkStages.Select(stage => stage.Label + ":" + stage.Value + "/" + stage.State)));

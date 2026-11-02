@@ -256,13 +256,14 @@ internal sealed class PopupCanvas : Control
         int rateW = S(180);
         var rateRect = new Rectangle(pad, y, rateW, S(96));
         DrawMiniCard(g, rateRect);
-        DrawText(g, "已确认成功率", _tinyFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(8), rateRect.Width - S(20), S(14)), Theme.Dim,
+        DrawText(g, "成功率", _tinyFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(8), rateRect.Width - S(20), S(14)), Theme.Dim,
             TextFormatFlags.Left | TextFormatFlags.SingleLine);
-        DrawText(g, _view.ConfirmedSuccessRateText, _bigFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(22), rateRect.Width - S(20), S(36)), Theme.Muted,
+        DrawText(g, _view.ReportSuccessRateText, _bigFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(22), rateRect.Width - S(20), S(36)),
+            _view.ReportSuccessRateText == "—" ? Theme.Muted : Theme.Green,
             TextFormatFlags.Left | TextFormatFlags.SingleLine);
-        DrawText(g, "缺少唯一 attempt ID", _tinyFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(59), rateRect.Width - S(20), S(13)), Theme.Dim,
+        DrawText(g, _view.ReportSuccessRateDetailText, _tinyFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(59), rateRect.Width - S(20), S(13)), Theme.Dim,
             TextFormatFlags.Left | TextFormatFlags.SingleLine);
-        DrawText(g, "不按长度 / 顺序 / 30s 猜测", _tinyFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(73), rateRect.Width - S(20), S(13)), Theme.Dim,
+        DrawText(g, "存点 time = 报文 t", _tinyFont, new Rectangle(rateRect.X + S(10), rateRect.Y + S(73), rateRect.Width - S(20), S(13)), Theme.Dim,
             TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
 
         int statX = rateRect.Right + S(10);
@@ -271,11 +272,11 @@ internal sealed class PopupCanvas : Control
         string[][] stats =
         {
             new[] { "编码", _view.ReportCount.ToString(CultureInfo.InvariantCulture) },
-            new[] { "MQTT 发布成功", _view.PublishSuccessLogCount.ToString(CultureInfo.InvariantCulture) },
-            new[] { "固件收尾日志", _view.TailLogCount.ToString(CultureInfo.InvariantCulture) },
+            new[] { "已发布", _view.ReportPublishedCount.ToString(CultureInfo.InvariantCulture) },
+            new[] { "确认成功", _view.ReportSuccessCount.ToString(CultureInfo.InvariantCulture) },
             new[] { "失败日志", _view.ReportFailedCount.ToString(CultureInfo.InvariantCulture) },
-            new[] { "未关联结果", _view.ReportUnlinkedCount.ToString(CultureInfo.InvariantCulture) },
-            new[] { "结果未观测", _view.ReportPendingCount.ToString(CultureInfo.InvariantCulture) },
+            new[] { "待确认", _view.ReportPendingCount.ToString(CultureInfo.InvariantCulture) },
+            new[] { "JSON 完整", _view.ReportJsonCompleteCount.ToString(CultureInfo.InvariantCulture) },
         };
         for (int i = 0; i < stats.Length; i++)
         {
@@ -285,24 +286,30 @@ internal sealed class PopupCanvas : Control
             DrawMiniCard(g, rect);
             DrawText(g, stats[i][0], _tinyFont, new Rectangle(rect.X + S(8), rect.Y + S(5), rect.Width - S(16), S(13)), Theme.Dim,
                 TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-            Color color = stats[i][0].StartsWith("MQTT", StringComparison.Ordinal) || stats[i][0].StartsWith("未关联", StringComparison.Ordinal)
-                ? Theme.Accent
-                : Theme.Text;
-            if (stats[i][0] == "未关联结果") color = Theme.Amber;
+            Color color = stats[i][1] == "0"
+                ? Theme.Text
+                : stats[i][0] switch
+                {
+                    "确认成功" => Theme.Green,
+                    "失败日志" => Theme.Danger,
+                    "待确认" => Theme.Amber,
+                    "已发布" => Theme.Accent,
+                    _ => Theme.Text,
+                };
             DrawText(g, stats[i][1], _monoFont, new Rectangle(rect.X + S(8), rect.Y + S(19), rect.Width - S(16), S(20)), color,
                 TextFormatFlags.Left | TextFormatFlags.SingleLine);
         }
         y += S(104);
 
-        DrawSection(g, "上报间隔 · 已观察发布成功日志", pad, y);
+        DrawSection(g, "上报间隔 · 存点时间戳匹配", pad, y);
         y += S(16);
         int miniW = (width - S(12)) / 3;
         DrawMini(g, new Rectangle(pad, y, miniW, S(46)), "平均间隔", _view.ReportIntervalAverageText,
             "样本 " + _view.ReportIntervalSampleCount.ToString(CultureInfo.InvariantCulture));
         DrawMini(g, new Rectangle(pad + miniW + S(6), y, miniW, S(46)), "最大间隔", _view.ReportIntervalMaxText,
-            "只算本会话已观察");
+            "只算确认成功");
         DrawMini(g, new Rectangle(pad + (miniW + S(6)) * 2, y, miniW, S(46)), "统计范围", _view.ReportIntervalRangeText,
-            "发布成功日志");
+            "存点 UTC");
         y += S(56);
 
         DrawSection(g, "链路恢复", pad, y);
@@ -330,7 +337,7 @@ internal sealed class PopupCanvas : Control
             _view.CompleteSnapshotsText + " 完整快照");
         y += S(56);
 
-        DrawText(g, "仅统计面板启用后已观察记录；成功率只统计唯一关联结果，未关联不等于失败；QHTTP 只表示固件观察到的 HTTP 请求结果。复制内容默认脱敏。",
+        DrawText(g, "成功率 = 存点 time 与报文 t 匹配成功 / 编码数；待确认不等于失败；QHTTP 只表示固件观察到的 HTTP 请求结果。复制默认脱敏。",
             _tinyFont, new Rectangle(pad, y, width, S(32)), Theme.Dim,
             TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak);
     }
@@ -602,12 +609,13 @@ internal sealed class PopupCanvas : Control
         var text = new StringBuilder();
         text.AppendLine("Trace监控 会话摘要");
         text.AppendLine("会话：" + _view.SessionClockText + " · " + _view.CompleteSnapshotsText + " 完整快照");
-        text.AppendLine("已确认成功率：" + _view.ConfirmedSuccessRateText + "（缺少唯一 attempt ID）");
-        text.AppendLine("编码 " + _view.ReportCount + " · MQTT 发布成功日志 " + _view.PublishSuccessLogCount
-                        + " · 固件收尾日志 " + _view.TailLogCount + " · 失败日志 " + _view.ReportFailedCount
-                        + " · 未关联 " + _view.ReportUnlinkedCount + " · 结果未观测 " + _view.ReportPendingCount);
+        text.AppendLine("成功率：" + _view.ReportSuccessRateText + "（" + _view.ReportSuccessRateDetailText + "）");
+        text.AppendLine("编码 " + _view.ReportCount + " · 已发布 " + _view.ReportPublishedCount
+                        + " · 确认成功 " + _view.ReportSuccessCount + " · 失败日志 " + _view.ReportFailedCount
+                        + " · 待确认 " + _view.ReportPendingCount + " · JSON 完整 " + _view.ReportJsonCompleteCount);
         text.AppendLine("上报间隔：平均 " + _view.ReportIntervalAverageText + " · 最大 " + _view.ReportIntervalMaxText
-                        + " · 样本 " + _view.ReportIntervalSampleCount + " · " + _view.ReportIntervalRangeText);
+                        + " · 样本 " + _view.ReportIntervalSampleCount + " · " + _view.ReportIntervalRangeText
+                        + "（存点时间戳 UTC）");
         text.AppendLine("MQTT：连接成功 " + _view.MqttConnectSuccessCount + " · 重试日志 " + _view.MqttRetryCount
                         + " · 重连 " + (_view.MqttReconnectCount > 0 ? _view.MqttReconnectCount.ToString(CultureInfo.InvariantCulture) : "—（缺断开证据）"));
         text.AppendLine("QHTTP：HTTP OK " + _view.QhttpOkCount + " · err " + _view.QhttpErrCount + " · 重连/回退 未观测");
@@ -620,7 +628,7 @@ internal sealed class PopupCanvas : Control
             if (incident.ReferenceFix is MainTraceFixInfo fix)
                 text.AppendLine("参考定位：" + fix.CoordinatesText + " · " + AgeText(fix.ObservedAt));
         }
-        text.AppendLine("口径：仅本面板会话已观察记录；未关联不等于失败；QHTTP 只表示 HTTP 请求结果；复制不发送外部。");
+        text.AppendLine("口径：成功 = 存点 time 与报文 t 匹配；待确认不等于失败；QHTTP 只表示 HTTP 请求结果；复制不发送外部。");
         return text.ToString();
     }
 
