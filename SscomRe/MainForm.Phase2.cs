@@ -854,12 +854,35 @@ public sealed partial class MainForm
             Padding = new Padding(0),
             BackColor = Theme.Surface2,
         };
+        int searchW = Math.Max(200, Theme.Scale(this, 210));
+        int searchH = Font.Height + 8;
+        int countW = 52;
+        _searchHost = new Panel
+        {
+            Width = searchW,
+            Height = searchH,
+            Margin = new Padding(0, 0, 4, 0),
+            BackColor = Theme.Surface2,
+        };
         _searchBox = new ThemeTextBox
         {
-            Width = Math.Max(150, Theme.Scale(this, 150)),
+            Width = searchW - countW,
+            Height = searchH,
             PlaceholderText = "搜索日志  Enter",
-            Margin = new Padding(0, 0, 4, 0),
+            Margin = new Padding(0),
         };
+        _searchCount = new Label
+        {
+            Width = countW,
+            Height = searchH,
+            Left = searchW - countW,
+            TextAlign = ContentAlignment.MiddleRight,
+            ForeColor = Theme.Accent,
+            BackColor = Theme.Surface2,
+            Font = new Font(Font.FontFamily, Math.Max(7.5F, Font.Size - 0.5F)),
+        };
+        _searchHost.Controls.Add(_searchBox);
+        _searchHost.Controls.Add(_searchCount);
         _searchBox.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -871,9 +894,53 @@ public sealed partial class MainForm
             {
                 _searchBox.Clear();
                 ClearSearchHighlight();
+                SetSearchCount("");
+                SetSearchStatus("");
                 _recvBox.Focus();
             }
         };
+        _searchBox.TextChanged += (_, _) =>
+        {
+            SetSearchCount("");
+            SetSearchStatus("");
+            ClearSearchHighlight();
+        };
+        int arrow = searchH;
+        _searchUp = new ThemeButton
+        {
+            Text = "▲",
+            AutoSize = false,
+            Width = arrow,
+            Height = arrow,
+            Kind = ThemeButton.ButtonKind.Icon,
+            Margin = new Padding(0, 0, 2, 0),
+        };
+        _searchDown = new ThemeButton
+        {
+            Text = "▼",
+            AutoSize = false,
+            Width = arrow,
+            Height = arrow,
+            Kind = ThemeButton.ButtonKind.Icon,
+            Margin = new Padding(0, 0, 2, 0),
+        };
+        _searchRules = new ThemeButton
+        {
+            Text = "规则",
+            AutoSize = false,
+            Width = TextRenderer.MeasureText("规则", Font).Width + Theme.Scale(this, 16),
+            Height = arrow,
+            Kind = ThemeButton.ButtonKind.Outline,
+            Margin = new Padding(0, 0, 4, 0),
+        };
+        _searchUp.Click += (_, _) => SearchNext(false);
+        _searchDown.Click += (_, _) => SearchNext(true);
+        _searchRules.Click += (_, _) => ToggleSearchPanel();
+        _rowTip.SetToolTip(_searchUp, "上一处");
+        _rowTip.SetToolTip(_searchDown, "下一处");
+        _rowTip.SetToolTip(_searchRules, "查找规则：循环、全词、大小写、普通或正则");
+        _searchPanel = BuildSearchPanel();
+        Controls.Add(_searchPanel);
         _saveMenu = BuildSaveMenu();
         Font traceFont = new Font(Font, FontStyle.Bold);
         int traceH = Font.Height + 12;
@@ -916,7 +983,10 @@ public sealed partial class MainForm
         _traceShortcutClose.Location = new Point(traceW + 4, 0);
         _traceSlot.Controls.Add(_traceShortcut);
         _traceSlot.Controls.Add(_traceShortcutClose);
-        actions.Controls.Add(_searchBox);
+        actions.Controls.Add(_searchHost);
+        actions.Controls.Add(_searchUp);
+        actions.Controls.Add(_searchDown);
+        actions.Controls.Add(_searchRules);
         actions.Controls.Add(_traceSlot);
         bar.Controls.Add(actions, 1, 0);
 
@@ -1044,11 +1114,21 @@ public sealed partial class MainForm
         int width = _centerLayout.ClientSize.Width;
         bool showSearch = width >= 620;
         bool showSub = width >= 420;
-        if (_searchBox is not null)
+        if (_searchHost is not null)
         {
-            int wanted = Math.Max(150, Theme.Scale(this, 150));
-            if (_searchBox.Width != wanted) _searchBox.Width = wanted;
-            if (_searchBox.Visible != showSearch) _searchBox.Visible = showSearch;
+            int wanted = Math.Max(200, Theme.Scale(this, 210));
+            if (_searchHost.Width != wanted)
+            {
+                _searchHost.Width = wanted;
+                const int countW = 52;
+                _searchBox.Width = wanted - countW;
+                _searchCount.Left = _searchBox.Width;
+            }
+            if (_searchHost.Visible != showSearch) _searchHost.Visible = showSearch;
+            if (_searchUp.Visible != showSearch) _searchUp.Visible = showSearch;
+            if (_searchDown.Visible != showSearch) _searchDown.Visible = showSearch;
+            if (_searchRules.Visible != showSearch) _searchRules.Visible = showSearch;
+            if (!showSearch && ReferenceEquals(_openFlyout, _searchPanel)) CloseFlyout();
         }
         if (_logSubLabel is not null && _logSubLabel.Visible != showSub) _logSubLabel.Visible = showSub;
     }
@@ -1439,6 +1519,120 @@ public sealed partial class MainForm
         var min = new Size(0, needed);
         _recvHtmlSplitCombo.MinimumSize = min;
         _recvHtmlPaletteCombo.MinimumSize = min;
+    }
+
+    private Panel BuildSearchPanel()
+    {
+        int width = Math.Max(280, Theme.Scale(this, 300));
+        int pad = 12;
+        var panel = new Panel
+        {
+            Width = width,
+            Height = 148,
+            Visible = false,
+            BackColor = Theme.Surface,
+        };
+        _searchWrapBox = MakeSearchCheck("循环查找", pad, pad, true);
+        _searchCaseBox = MakeSearchCheck("匹配大小写", width / 2, pad, false);
+        _searchWordBox = MakeSearchCheck("全词匹配", pad, pad + 30, false);
+        var mode = new Label
+        {
+            Text = "匹配规则",
+            AutoSize = true,
+            ForeColor = Theme.Muted,
+            BackColor = Theme.Surface,
+            Location = new Point(pad, pad + 66),
+        };
+        _searchPlain = new ThemeButton
+        {
+            Text = "普通",
+            AutoSize = false,
+            Width = 64,
+            Height = 26,
+            Location = new Point(84, pad + 60),
+            Kind = ThemeButton.ButtonKind.SegmentSelected,
+        };
+        _searchRegexBtn = new ThemeButton
+        {
+            Text = "正则",
+            AutoSize = false,
+            Width = 64,
+            Height = 26,
+            Location = new Point(152, pad + 60),
+            Kind = ThemeButton.ButtonKind.Segment,
+        };
+        _searchStatus = new Label
+        {
+            AutoSize = false,
+            Width = width - pad * 2,
+            Height = 22,
+            Location = new Point(pad, 112),
+            ForeColor = Theme.Accent,
+            BackColor = Theme.Surface,
+        };
+        panel.Controls.Add(_searchWrapBox);
+        panel.Controls.Add(_searchCaseBox);
+        panel.Controls.Add(_searchWordBox);
+        panel.Controls.Add(mode);
+        panel.Controls.Add(_searchPlain);
+        panel.Controls.Add(_searchRegexBtn);
+        panel.Controls.Add(_searchStatus);
+        panel.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Theme.Border);
+            e.Graphics.DrawRectangle(pen, 0, 0, panel.Width - 1, panel.Height - 1);
+        };
+        _searchWrapBox.CheckedChanged += (_, _) => ResearchFromHere();
+        _searchWordBox.CheckedChanged += (_, _) => ResearchFromHere();
+        _searchCaseBox.CheckedChanged += (_, _) => ResearchFromHere();
+        _searchPlain.Click += (_, _) => SetSearchRegex(false);
+        _searchRegexBtn.Click += (_, _) => SetSearchRegex(true);
+        return panel;
+    }
+
+    private ThemeCheckBox MakeSearchCheck(string text, int x, int y, bool check) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Highlighted = false,
+        Location = new Point(x, y),
+        Checked = check,
+        BackColor = Theme.Surface,
+    };
+
+    private void SetSearchRegex(bool regex)
+    {
+        if (_searchRegex == regex) return;
+        _searchRegex = regex;
+        _searchPlain.Kind = regex ? ThemeButton.ButtonKind.Segment : ThemeButton.ButtonKind.SegmentSelected;
+        _searchRegexBtn.Kind = regex ? ThemeButton.ButtonKind.SegmentSelected : ThemeButton.ButtonKind.Segment;
+        _searchPlain.Invalidate();
+        _searchRegexBtn.Invalidate();
+        ResearchFromHere();
+    }
+
+    private void ToggleSearchPanel()
+    {
+        if (ReferenceEquals(_openFlyout, _searchPanel))
+        {
+            CloseFlyout();
+            return;
+        }
+        if ((DateTime.UtcNow - _flyoutClosedAt).TotalMilliseconds < 200 &&
+            ReferenceEquals(_flyoutClosedAnchor, _searchRules)) return;
+        ClosePortPopup(false);
+        CloseFlyout();
+        Point below = PointToClient(_searchHost.PointToScreen(new Point(0, _searchHost.Height)));
+        int margin = Theme.Scale(this, 8);
+        int x = below.X + _searchHost.Width - _searchPanel.Width;
+        int y = below.Y + 6;
+        int maxX = Math.Max(margin, ClientSize.Width - _searchPanel.Width - margin);
+        int maxY = Math.Max(margin, ClientSize.Height - _searchPanel.Height - margin);
+        _searchPanel.Location = new Point(Math.Max(margin, Math.Min(x, maxX)), Math.Max(margin, Math.Min(y, maxY)));
+        _searchPanel.Visible = true;
+        _searchPanel.BringToFront();
+        _openFlyout = _searchPanel;
+        _openFlyoutAnchor = _searchRules;
     }
 
     private void ToggleFlyout(Panel flyout, Control anchor)

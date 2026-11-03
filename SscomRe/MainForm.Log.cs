@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace SscomRe;
@@ -477,39 +478,163 @@ public sealed partial class MainForm
         return raw.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
     }
 
-    private void SearchNext(bool forward)
+    private void SearchNext(bool forward) => SearchNext(forward, advance: true);
+
+    private void SearchNext(bool forward, bool advance)
     {
         if (_searchBox is null) return;
         string query = _searchBox.Text;
         if (query.Length == 0)
         {
             ClearSearchHighlight();
+            SetSearchCount("");
+            SetSearchStatus("");
             HideToast();
             return;
         }
-        CompletePendingRenderLog();            // 分块重画期间控件里只有部分日志
+        CompletePendingRenderLog();
         if (_displayPaused) FoldQueueIntoHold();
         bool hidden = _displayPaused && (_displayHold.Length > 0 || _displayHoldTruncated);
-        ClearSearchHighlight();
-        RichTextBoxFinds options = forward ? RichTextBoxFinds.None : RichTextBoxFinds.Reverse;
-        int start = forward
-            ? Math.Min(_recvBox.TextLength, _recvBox.SelectionStart + Math.Max(1, _recvBox.SelectionLength))
-            : Math.Max(0, _recvBox.SelectionStart - 1);
-        int index = _recvBox.Find(query, start, options);
-        if (index < 0 && _recvBox.TextLength > 0)
-            index = _recvBox.Find(query, forward ? 0 : _recvBox.TextLength, options);
-        if (index < 0)
+        string text = _recvBox.Text;
+        if (!TryCollectMatches(text, query, out List<(int Index, int Length)> hits, out string error))
         {
+            ClearSearchHighlight();
+            SetSearchCount("");
+            SetSearchStatus(error);
+            ShowToast(error, ToastTone.Warning);
+            return;
+        }
+        if (hits.Count == 0)
+        {
+            ClearSearchHighlight();
+            SetSearchCount("0");
+            SetSearchStatus("计数：0" + (hidden ? "　未显示的内容不在搜索范围内" : ""));
             string shown = query.Length > 24 ? query.Substring(0, 24) + "…" : query;
             ShowToast("未找到「" + shown + "」" + (hidden ? "。未显示的内容不在搜索范围内" : ""), ToastTone.Warning);
             return;
         }
-        HideToast();
-        _recvBox.Select(index, query.Length);
+
+        int origin = _recvBox.SelectionStart;
+        int originLen = _recvBox.SelectionLength;
+        int pick = -1;
+        bool wrapped = false;
+        if (forward)
+        {
+            int from = advance ? origin + Math.Max(originLen, 1) : origin;
+            for (int i = 0; i < hits.Count; i++)
+                if (hits[i].Index >= from) { pick = i; break; }
+            if (pick < 0)
+            {
+                if (_searchWrapBox is { Checked: false })
+                {
+                    SetSearchCount(hits.Count + "/" + hits.Count);
+                    SetSearchStatus("计数：" + hits.Count + " / " + hits.Count + "　已到末尾");
+                    ShowToast("已到末尾", ToastTone.Info);
+                    return;
+                }
+                pick = 0;
+                wrapped = advance && from > 0;
+            }
+        }
+        else
+        {
+            int before = advance ? origin : origin + Math.Max(originLen, 0);
+            for (int i = hits.Count - 1; i >= 0; i--)
+                if (hits[i].Index < before) { pick = i; break; }
+            if (pick < 0)
+            {
+                if (_searchWrapBox is { Checked: false })
+                {
+                    SetSearchCount("1/" + hits.Count);
+                    SetSearchStatus("计数：1 / " + hits.Count + "　已到开头");
+                    ShowToast("已到开头", ToastTone.Info);
+                    return;
+                }
+                pick = hits.Count - 1;
+                wrapped = advance && origin > 0;
+            }
+        }
+
+        ClearSearchHighlight();
+        (int index, int length) = hits[pick];
+        _recvBox.Select(index, length);
         _recvBox.SelectionBackColor = Theme.SearchHighlight;
         _searchStart = index;
-        _searchLength = query.Length;
+        _searchLength = length;
         _recvBox.ScrollToCaret();
+        SetSearchCount((pick + 1) + "/" + hits.Count);
+        string status = "计数：" + (pick + 1) + " / " + hits.Count;
+        if (wrapped) status += forward ? "　从开头继续" : "　从末尾继续";
+        SetSearchStatus(status);
+        HideToast();
+    }
+
+    private bool TryCollectMatches(string text, string query, out List<(int Index, int Length)> hits, out string error)
+    {
+        hits = new List<(int, int)>();
+        error = "";
+        bool matchCase = _searchCaseBox is { Checked: true };
+        bool whole = _searchWordBox is { Checked: true };
+        if (_searchRegex)
+        {
+            RegexOptions options = matchCase ? RegexOptions.None : RegexOptions.IgnoreCase;
+            MatchCollection matches;
+            try
+            {
+                matches = Regex.Matches(text, query, options);
+            }
+            catch (ArgumentException ex)
+            {
+                error = "正则无效：" + ex.Message;
+                return false;
+            }
+            foreach (Match match in matches)
+            {
+                if (match.Length == 0) continue;
+                if (whole && !IsWholeWord(text, match.Index, match.Length)) continue;
+                hits.Add((match.Index, match.Length));
+            }
+            return true;
+        }
+
+        StringComparison comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        int from = 0;
+        while (from <= text.Length - query.Length)
+        {
+            int found = text.IndexOf(query, from, comparison);
+            if (found < 0) break;
+            if (!whole || IsWholeWord(text, found, query.Length))
+                hits.Add((found, query.Length));
+            from = found + Math.Max(1, query.Length);
+        }
+        return true;
+    }
+
+    private static bool IsWholeWord(string text, int index, int length)
+    {
+        if (index > 0 && IsWordChar(text[index - 1])) return false;
+        int after = index + length;
+        return after >= text.Length || !IsWordChar(text[after]);
+    }
+
+    private static bool IsWordChar(char value) => char.IsLetterOrDigit(value) || value == '_';
+
+    private void SetSearchCount(string text)
+    {
+        if (_searchCount is null) return;
+        _searchCount.Text = text;
+    }
+
+    private void SetSearchStatus(string text)
+    {
+        if (_searchStatus is null) return;
+        _searchStatus.Text = text;
+    }
+
+    private void ResearchFromHere()
+    {
+        if (_searchBox is null || _searchBox.TextLength == 0) return;
+        SearchNext(true, advance: false);
     }
 
     private void ClearSearchHighlight()
