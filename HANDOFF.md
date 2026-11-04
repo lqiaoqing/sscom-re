@@ -1,8 +1,8 @@
 # 交接文档：sscomRe（串口/网络数据调试器 定制版）
 
 > 行为规格的唯一依据是 [`sscom5.13.1-rewrite-spec.md`](sscom5.13.1-rewrite-spec.md)；本文件只做工程索引、架构约定和已知取舍。
-> 当前版本 **v1.8.1**（2026-11-02，Trace监控 存点时间戳确认上报成功），版本记录见 [CHANGELOG.md](CHANGELOG.md)。
-> 当前状态（2026-10-30）：**M1–M9 全部实现；UI Phase 1 深/浅主题、Phase 2 三栏工作区、Phase 3A 左栏完全隐藏 + 日志头伸缩开关、Phase 3B 设置浮层、Phase 3C RTF 日志性能/即时面板/toast 已接入；连接栏方案 A（自绘端口字段/浮层、状态卡、RTS/DTR 胶囊、左栏拖宽）、连续换口重开、日志自动跟随、发送设置重排、125% DPI 对话框排版、多条字符串动态页数、定制版命名/图标、自动滚动始终跟随、日志头端口快捷下拉、多条面板方案 02、日志高亮规则（9 条预置，错误/警告默认开启，可预览）与 Ctrl+K 命令面板（工具栏按钮入口）、带颜色日志导出、持续 HTML 记录、GNSS 增强面板、暂停显示与按目录保存、Trace监控（900×800：7 列设备信息、异常条、关键/诊断时间线、会话摘要、定位缓存、外设明细、唤醒/Modem/BLE 观察，并按存点 `time` 与报文 `t` 精确确认上报成功）已落地；`--selftest` 517/517 通过**。原程序、镜像和反编译源码未纳入版本库。
+> 当前版本 **v1.8.1**（版本号未再升）。2026-11-03 工作区在此版本上又合入了日志查找（计数、上下跳转、循环/全词/大小写/普通或正则）和 Trace监控 完整/紧凑切换、窗口伸缩与收纳。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前状态（2026-11-03）：**M1–M9 全部实现；UI Phase 1–3 与 UI-1 至 UI-17 已落地。** Trace监控 默认客户区按 900×744 设计（125% 为 1125×930）；可在完整/紧凑间切换，可缩放、可最大化，最小化改为收纳且不带走主窗口。日志查找在搜索框内显示「第几处/总处数」。`--selftest` **521/521** 通过。原程序、镜像和反编译源码未纳入版本库。
 
 ---
 
@@ -77,7 +77,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
   MainForm.MainTrace.cs 主日志菜单、数据入口门控、窗口生命周期
   MainTraceHarness.cs   --mt-parse / --mt-ui 离线回放与截图
   CommandPalette.cs     Ctrl+K 已保存命令面板
-  SelfTest.cs           --selftest 用例（当前 517 项）
+  SelfTest.cs           --selftest 用例（当前 521 项；日志查找规则没有单独用例）
 ```
 
 ---
@@ -100,11 +100,13 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 | UI Phase 3A 左栏折叠 | ✅ 已建；收起完全隐藏、日志头 `«/»` 开关、手动/自动折叠、N1093 持久化 |
 | UI Phase 3B 设置浮层 | ✅ 已建；接收/发送低频项移入浮层，点外部/Esc 关闭，composer 只留常用项 |
 | UI Phase 3C 性能/toast | ✅ 已建；RTF 批量日志、面板即时显隐、搜索/清除/复制 toast、`--bench-log` |
+| UI-16 Trace 完整/紧凑与收纳 | ✅ 已合入 v1.8.1 工作区；自检覆盖收纳、恢复、收纳条显隐 |
+| UI-17 日志查找 | ✅ 已合入 v1.8.1 工作区；计数与规则无单独自检 |
 
 **验证口径：**
 
 - `dotnet build -c Release` → 0 警告 0 错误
-- `sscomRe_v1.8.1.exe --selftest` → `pass=517 fail=0`
+- `sscomRe_v1.8.1.exe --selftest` → `pass=521 fail=0`
 - 启动冒烟 ≥5 秒无 `crash.log`
 - 本次环境有 COM38/COM39，只做了接收、换口和侧栏伸缩冒烟；DTR/RTS、发送文件、定时发送与真实网口仍需在目标硬件复验
 
@@ -118,7 +120,7 @@ dotnet build -c Release
 # 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.1.exe（csproj 固定 OutputPath + AssemblyName）
 
 cd bin/net48
-./sscomRe_v1.8.1.exe --selftest          # 必须 pass=517 fail=0
+./sscomRe_v1.8.1.exe --selftest          # 必须 pass=521 fail=0
 ./sscomRe_v1.8.1.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
 
 # 冒烟：跑 ≥5 秒，检查没崩
@@ -221,7 +223,7 @@ taskkill //IM sscomRe_v1.8.1.exe //F
 - 持续 HTML 记录在 `HtmlLogRecorder`：`AppendRecv` 负责接收与显示回显（普通 `Append` 永远跳过 TX 行），发送数据在 `WriteChannel` 成功后调用 `AppendTx` 单独写入，因此不依赖“加时间戳”是否开启显示回显。每行只给与默认色不同的片段写 `<span>`；按字节阈值在行边界分卷，每卷写完整头/尾，异常退出时浏览器也能自动闭合。规则/调色板/HEX 模式在开始记录时快照，修改后需取消并重新勾选。记录状态与失败检测在 `StatusTick` 的 `UpdateHtmlCaptureStatus` 中，误删这条会看不到写入错误。
 - 暂停显示：`_displayPaused` 只停住 `_recvBox` 的增量刷新，接收/解析继续，新文本进入 `_displayHold`（截断时 `_displayHoldBase` 保存整屏）；恢复时补画，`LogicalWindowText()` 让保存数据包含暂停期间的内容。暂停显示/清除窗口/保存数据与自动滚动在同一行；不要改回“暂停=停止滚动”，也不要在暂停时停止接收。
 - GNSS：`NmeaParser` 支持 GGA/RMC/GLL/GNS/VTG/GSA/GSV/ZDA；GSV 以（星座, PRN）合并，6 秒无更新过期，`SatellitesInView` 按 SNR 降序；GSA 提供 PDOP/HDOP/VDOP，GGA 提供水准面差距/差分龄期/基准站。`GnssWindow` 客户区 420×620、自定义绘制；卫星只显示前 6 颗，信号条颜色按 SNR 强度（≥40 / 25–39 / <25），星座徽标为 G/C/E/R；坐标卡同时显示十进制度与 DMS。**参与数来自 GGA/GNS，可见数只统计 GSV**：设备未输出全部星座 GSV（常见 QZSS/北斗）时参与数会大于 GSV 可见数，面板显示“GSV 未覆盖全部”，不要用可见数去 clamp 参与数。GPGSV 里 PRN 193–202 / 120–158 会按 QZSS / SBAS 归类。
-- Trace监控：`MainTraceParser` 先按逻辑消息前缀切分，再**直接拼接**片段；不要按 CRLF 分行或给片段补空格——设备约每 200 字节插入的软换行会断在字段名/JSON key 中间。接收时间只到串口块级别，不伪造毫秒。上行报文来自 report 生命周期，下发来自 `receive new cfg/cmd/upgrade`；`Timeline` 将一次报文合并为一条结果，过滤常规 MQTT/模组翻转和 BLE 原始噪声。报文详情使用 `MaskedPayload`（pwd/ICCID 脱敏），完整原文走弹窗。本机发送走 `NoteTx`，不能计入设备下发。`HandleIncoming` 只在面板首次打开后 feed（`_mainTraceEnabled`），连接变化 `Reset()`。面板 900×800，125% 客户区 1125×1000；报文/时间线各 7 行可视滚动、10/20/30 条显示选择，标题在 40px 工具条内，列表行高 28px、详情 90px。设备信息只保留 7 列卡片、不再有「设备信息」分组标题；传感器卡已删除，绑定/测量压成 28px 外设状态条；hero 用最近唤醒/计划唤醒替换会话和 SoC 电源；会话时长在第 7 列；最近定位缓存保留 GPS 休眠前坐标，异常创建时冻结参考定位；TPMS/门磁明细走弹层；时间线关键/诊断双视图与类别计数；v1.8.1 后报文成功只按 `encode report` JSON 顶层 `t` 与 `tracker_system_print_trail_point` 的 `time` 精确匹配，并要求同一存点出现 `sync_to_server:1`；`gps payload pubilsh success` 只作为固件日志证据，不再单独判成功。行级状态为 `成功 / 已发布 / 已编码 / 失败`，未确认结果统一显示“待确认”，不再使用“未关联”；会话摘要成功率 = 确认成功 / 编码数，平均/最大上报间隔按存点 `t`（UTC）计算。快照必须以真实模型段开头；模型段为 `MOD/GPS/BAT/…` 等子段标签，或主/子状态是纯数字/小数时，计 malformed 并整条忽略，防止 GPS 经纬度被当作状态写进时间线；孤立 `#` 片段安全忽略，不提前收尾。真实 COM38 回放：333/333 快照、8/8 业务成功、SOC_ERR=2 ×12、本机 TX 2；下发为空状态已用演示报文验证。补充 `SaveWindows2026_10_30_16-45-59.TXT` 验证小数唤醒/计划、`.\Tracker` / `\0.` 前缀、`mcu/soc ble scan`、`blocking AT recv URC`、`modem request to send consumed`、`System Restarting`/`STARTUP`、GPS SLEEP 定位保留与 7/7 存点同步报文；`--mt-parse` 已修复 `<5km/h)` 被 HTML 标签正则跨行吞掉的问题。自检 517/517。
+- Trace监控：`MainTraceParser` 先按逻辑消息前缀切分，再**直接拼接**片段；不要按 CRLF 分行或给片段补空格——设备约每 200 字节插入的软换行会断在字段名/JSON key 中间。接收时间只到串口块级别，不伪造毫秒。上行报文来自 report 生命周期，下发来自 `receive new cfg/cmd/upgrade`；`Timeline` 将一次报文合并为一条结果，过滤常规 MQTT/模组翻转和 BLE 原始噪声。报文详情使用 `MaskedPayload`（pwd/ICCID 脱敏），完整原文走弹窗。本机发送走 `NoteTx`，不能计入设备下发。`HandleIncoming` 只在面板首次打开后 feed（`_mainTraceEnabled`），连接变化 `Reset()`。面板默认客户区按 900×744 设计（`Theme.Scale(800) − Theme.Scale(28)×2`，125% 为 1125×930），比原先少两行列表。报文/时间线的可见行数按卡片剩余高度计算，行高 28px，详情默认 90px，放不下一行时详情可缩到 36px；10/20/30 条显示选择不变，标题仍在工具条内。顶栏「完整 / 紧凑」：紧凑把 7 列设备信息收成一行，网络和定位并排再收成一行，运行总状态仍是大卡片，省下的高度给下面两张列表；`_rememberCompact` 只在本次进程内记住，不写 ini。窗口是 `Sizable`，有最大化；标题栏最小化被 `WndProc` 改成收纳（先解开 `Owner` 再 `Hide`，并在主窗口被系统连带最小化时拉回来）。日志头 `_traceSlot` 在面板对象还在时一直占固定宽度；收纳时显示「Trace监控」和「×」，重新打开后两个按钮隐藏、这一栏宽度不变。`--mt-ui` 接受 `--compact`。设备信息只保留 7 列卡片、不再有「设备信息」分组标题；传感器卡已删除，绑定/测量压成 28px 外设状态条；hero 用最近唤醒/计划唤醒替换会话和 SoC 电源；会话时长在第 7 列；最近定位缓存保留 GPS 休眠前坐标，异常创建时冻结参考定位；TPMS/门磁明细走弹层；时间线关键/诊断双视图与类别计数；v1.8.1 后报文成功只按 `encode report` JSON 顶层 `t` 与 `tracker_system_print_trail_point` 的 `time` 精确匹配，并要求同一存点出现 `sync_to_server:1`；`gps payload pubilsh success` 只作为固件日志证据，不再单独判成功。行级状态为 `成功 / 已发布 / 已编码 / 失败`，未确认结果统一显示“待确认”，不再使用“未关联”；会话摘要成功率 = 确认成功 / 编码数，平均/最大上报间隔按存点 `t`（UTC）计算。快照必须以真实模型段开头；模型段为 `MOD/GPS/BAT/…` 等子段标签，或主/子状态是纯数字/小数时，计 malformed 并整条忽略，防止 GPS 经纬度被当作状态写进时间线；孤立 `#` 片段安全忽略，不提前收尾。真实 COM38 回放：333/333 快照、8/8 业务成功、SOC_ERR=2 ×12、本机 TX 2；下发为空状态已用演示报文验证。补充 `SaveWindows2026_10_30_16-45-59.TXT` 验证小数唤醒/计划、`.\Tracker` / `\0.` 前缀、`mcu/soc ble scan`、`blocking AT recv URC`、`modem request to send consumed`、`System Restarting`/`STARTUP`、GPS SLEEP 定位保留与 7/7 存点同步报文；`--mt-parse` 已修复 `<5km/h)` 被 HTML 标签正则跨行吞掉的问题。自检 521/521。
 - 按目录保存：`SaveData()` 先 `SaveDataDialog.Choose`（默认上次目录，之后才是 CWD），再写 `SaveWindows<时间戳>.TXT`（GBK，含暂停 hold 内容）和 `SAVE<时间戳>.DAT`（原始字节）；目录不可写用 MessageBox，成功提示保留模态。目录只在本次运行记忆，未写 ini。
 - Ctrl+K 命令面板只读已保存命令：可见页读控件，未建页读 `_multiRowSource`；`CommandPaletteDismissFilter` 负责点击外部关闭，`Ctrl+K`/Esc 在 `ProcessCmdKey` 中切换。顶部工具栏「命令面板」按钮是唯一鼠标入口（`BuildToolBar`），面板不包含清空/删除类操作。
 - composer 设置行高度按 `RowHeightOf` 额外 +4px（`UpdateComposerGridRows`），给自绘下拉框/按钮留 Margin。
@@ -238,10 +240,10 @@ taskkill //IM sscomRe_v1.8.1.exe //F
 - 分色：`LogFormatter.Parse` 把文本拆成 Timestamp/Rx/Tx/Data/Hex；`AppendFormatted` 用 `SelectionColor/SelectionBackColor` 逐段追加。TX 行暖底来自 `Theme.TxWash`；错误/警告等关键字颜色**只由高亮规则产生**，日志层没有内置错误着色，关闭规则即恢复普通文字。
 - 重画：主题/字体/颜色变化用 `RenderLogAll()`，它基于**当前可见文本**重解析，因此发送回显和终端本地输入也会保留；切换 HEX/文本显示用 `RenderLogBuffer()`，基于 `_receive.HexText/TextAccum`。不要用 `_receive` 缓冲去重画主题，否则会丢发送回显。
 - 滚动：`_autoFollow` 为真且原来在底部时跟随；暂停/向上翻看时保持原选择/滚动位置。`RecvAtBottom` 用最后一个字符的 `GetPositionFromCharIndex().Y` 是否在客户区内判断，**不要用 `GetScrollInfo` 的 nMax/nPage**（不同 RichEdit 版本会差一行，导致日志永远不跟随）。`EM_GETSCROLLPOS`/`EM_SETSCROLLPOS` 兼容 RichTextBox。
-- 搜索：`_searchBox` + `SearchNext(forward)` + `_recvBox.Find`；当前匹配用 `Theme.SearchHighlight` 作为 SelectionBackColor，下一次搜索/重画前清理。
+- 搜索：`SearchNext` 在 `_recvBox.Text` 上收集命中，不走 `Find`。框内 `_searchCount` 显示「第几处/总数」；Enter 下一处，Shift+Enter 上一处，▲/▼ 相同。当前命中用 `Theme.SearchHighlight`，下一次搜索、改关键字或重画前由 `ClearSearchHighlight` 清掉。「规则」浮层是 `_searchPanel`：循环查找默认开，全词和匹配大小写默认关，普通/正则二选一；改规则走 `ResearchFromHere`，从当前命中重算而不再跳一处。全词边界是字母、数字和下划线。循环关闭时停在首尾并 toast。正则无效 toast 错误，不跳转。暂停显示里还没画上的内容不在搜索范围内。这些开关不写 ini。中心宽度 <620 时搜索框、箭头和「规则」一起隐藏，并关掉规则浮层。
 - 复制：富文本框右键菜单有“复制/复制纯数据（去掉时间戳和收/发标记）/全选/清除窗口”；`LogFormatter.StripMeta` 是纯逻辑，已有自检。
 - 速率：`_rateTimer` 每 500ms 用 S/R 计数差算 B/s，状态栏显示行内 RX/TX 文本速率和缓冲占用（用户已要求移除 RX 曲线）。`OnMainFormClosing` 必须停表。
-- 窄窗：`UpdateLogHeaderResponsive` 在中心宽度 <620 时隐藏搜索框，<420 时隐藏日志副标题；右抽屉仍由用户手动展开。
+- 窄窗：`UpdateLogHeaderResponsive` 在中心宽度 <620 时隐藏搜索框、上下箭头和「规则」，<420 时隐藏日志副标题；Trace 收纳位子不跟着藏。右抽屉仍由用户手动展开。
 - 删除旧底栏后不要再把 `_settingsRow` 放回 `_rootLayout`；composer 只属于中心工作区。
 
 ---
@@ -288,6 +290,7 @@ taskkill //IM sscomRe_v1.8.1.exe //F
 | 换口失败后 `_port.IsOpen=false` → 下一次选择不再自动打开 | 用 `_portOpenIntent` 记录用户“保持打开”的意图，失败后仍继续尝试；显式关串口/切网络清零 |
 | 快速换口时旧端口的 `DataReceived` 读异常 → 弹模态框挡住后续选择 | `Close` 先清 `_port`，读异常只在 `ReferenceEquals(_port, sp)` 时上报，旧端口异常静默 |
 | 端口下拉只显示 COMx，多设备难区分；描述文本若直接进 ini/比较会污染逻辑 | 显示 `COM38 · USB 串行设备`；`NormalizePortName` 用于打开/比较/保存，`SelectedSerialPortName()` 只给状态和 ini |
+| `bin/net48/sscom51.ini` 的 N1063=1 时，`--selftest` 在 `form.Show()` 后按规格自动打开串口；口打不开就弹出「打开串口」模态框，自检停住，stdout 看起来像挂死 | 这是用户配置，不是用例失败。要跑完自检就先点掉这个框，或临时关掉「启动时立即打开串口」。自检结束会按字节恢复 ini；中途杀掉进程则不会恢复 |
 
 ---
 
@@ -337,6 +340,7 @@ taskkill //IM sscomRe_v1.8.1.exe //F
 6. 完全自绘标题栏（用户当前选择保留原生 DWM，不要擅自改）。
 7. 规格「还不能当规则用的部分」里的烧写器、波形等——**用户已排除，不要做**。
 8. 若需要单文件分发，可在 csproj 增加 Costura/ILMerge 方案；当前分发 exe + config 即可，目标机只需 .NET Framework 4.8。
+9. 全局界面后续方向已归档，见 [GLOBAL-UI.md](GLOBAL-UI.md)。日志按行索引、从结论跳回原文、串口掉线重开都未选定，选定前不要开工。
 
 ---
 
