@@ -1092,6 +1092,15 @@ internal static class SelfTest
             CheckText("MT 时间线会话计数",
                 view.TimelineCounts.Report == view.Reports.Count + view.Downlinks.Count
                 && view.TimelineCounts.All >= view.Timeline.Count ? "yes" : "no", "yes");
+            var mtCap = new MainTraceParser();
+            var capText = new StringBuilder();
+            for (int i = 0; i < MainTraceParser.MaxEvents + 20; i++)
+                capText.Append("enter powersave state\r\n");
+            capText.Append("#19:07:31 VS2310:[1.13.16,4.0.15,48MHz,WORKING,IDLE] MEM:32\r\n");
+            FeedMt(mtCap, capText.ToString());
+            MainTraceView capView = mtCap.Snapshot();
+            CheckText("MT 时间线只保留最近300", capView.Timeline.Count.ToString(), MainTraceParser.MaxEvents.ToString());
+            CheckText("MT 时间线累计可以多于保留", capView.TimelineCounts.All > capView.Timeline.Count ? "yes" : "no", "yes");
             CheckText("MT 时间线诊断事件", view.Timeline.Any(item => item.Diagnostic) ? "yes" : "no", "yes");
 
             string noGps = snap1.Replace("GPS:[ON,2,0.5,22.70459,113.81208,0km/h,N,IDL,2m]",
@@ -1360,6 +1369,87 @@ internal static class SelfTest
             }
             CheckText("搜索无结果提示", form.SearchForTest("definitely-not-in-log") ? "yes" : "no", "yes");
             form.HideToastForTest();
+            if (recv is not null)
+            {
+                form.AppendLogForTest("alpha MARKWORD beta MARKWORD\r\n");
+                form.CompletePendingRenderLogForTest();
+                Application.DoEvents();
+                int first = recv.Text.IndexOf("MARKWORD", StringComparison.Ordinal);
+                int second = first < 0 ? -1 : recv.Text.IndexOf("MARKWORD", first + 8, StringComparison.Ordinal);
+                CheckText("日志里有重复词", first >= 0 && second > first ? "yes" : "no", "yes");
+                int original = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                recv.Select(Math.Max(0, first), 8);
+                form.FocusSearchFromSelectionForTest();
+                CheckText("Ctrl+F 放入选中", form.SearchBoxTextForTest, "MARKWORD");
+                CheckText("Ctrl+F 先不搜索", form.SearchMarkCountForTest.ToString(), "0");
+                form.SearchForTest("MARKWORD");
+                CheckText("搜索全部高亮", form.SearchMarkCountForTest >= 2 ? "yes" : "no", "yes");
+                int marked = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("第二处已高亮", marked == Theme.SearchHighlight.ToArgb() ? "yes" : "no", "yes");
+                form.ClearSearchForTest();
+                int restored = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("取消后恢复底色", restored == original ? "yes" : "no", "yes");
+                recv.Select(Math.Max(0, first), 8);
+                Point scrollBefore = form.RecvScrollForTest();
+                form.HighlightDoubleClickForTest();
+                CheckText("双击全部高亮", form.SearchMarkCountForTest >= 2 ? "yes" : "no", "yes");
+                CheckText("双击不改滚动位置", form.RecvScrollForTest() == scrollBefore ? "yes" : "no", "yes");
+                var many = new StringBuilder();
+                for (int i = 0; i < 400; i++) many.Append("LAGWORD ");
+                form.AppendLogForTest(many.ToString());
+                form.CompletePendingRenderLogForTest();
+                int lag = recv.Text.LastIndexOf("LAGWORD", StringComparison.Ordinal);
+                recv.Select(Math.Max(0, lag), 7);
+                form.HighlightDoubleClickForTest();
+                CheckText("双击只标可见范围", form.SearchMarkCountForTest >= 1 && form.SearchMarkCountForTest <= 80 ? "yes" : "no", "yes");
+                form.ClearSearchForTest();
+                form.ClearSearchForTest();
+                int afterDouble = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("双击取消后恢复", afterDouble == original ? "yes" : "no", "yes");
+
+                int beforeEdit = recv.TextLength;
+                recv.Select(recv.TextLength, 0);
+                recv.SelectedText = "Z";
+                CheckText("显示栏编辑可撤销", recv.CanUndo ? "yes" : "no", "yes");
+                recv.Undo();
+                CheckText("Ctrl+Z 撤回编辑", recv.TextLength == beforeEdit ? "yes" : "no", "yes");
+
+                form.SearchForTest("HIST-A");
+                form.SearchForTest("HIST-B");
+                CheckText("搜索历史最新在前", form.SearchHistoryForTest.Count >= 2
+                    && form.SearchHistoryForTest[0] == "HIST-B"
+                    && form.SearchHistoryForTest[1] == "HIST-A" ? "yes" : "no", "yes");
+                for (int i = 0; i < 20; i++) form.SearchForTest("HIST-" + i.ToString());
+                CheckText("搜索历史保留15条", form.SearchHistoryForTest.Count.ToString(), "15");
+                CheckText("搜索历史丢掉最早", form.SearchHistoryForTest[0] == "HIST-19"
+                    && !form.SearchHistoryForTest.Contains("HIST-A") ? "yes" : "no", "yes");
+                form.OpenSearchHistoryForTest();
+                Application.DoEvents();
+                CheckText("搜索历史下拉可打开", form.SearchHistoryOpenForTest ? "yes" : "no", "yes");
+                form.CloseSettingsForTest();
+                form.HideToastForTest();
+
+                recv.Select(first, 8);
+                form.ApplyStyleMarkForTest(true, 0);
+                int markedAll = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("右键标记全部", markedAll == form.StyleColorForTest(0) ? "yes" : "no", "yes");
+                recv.Select(first, 8);
+                form.ApplyStyleMarkForTest(false, 1);
+                int markedOne = form.RecvBackColorAtForTest(first, 8);
+                int other = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("右键标记此处", markedOne == form.StyleColorForTest(1)
+                    && other == form.StyleColorForTest(0) ? "yes" : "no", "yes");
+                recv.Select(first, 8);
+                form.HighlightDoubleClickForTest();
+                form.ClickAwayFromHighlightForTest();
+                int kept = form.RecvBackColorAtForTest(first, 8);
+                int keptOther = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("单击不取消颜色标记", kept == form.StyleColorForTest(1)
+                    && keptOther == form.StyleColorForTest(0) ? "yes" : "no", "yes");
+                form.ClearStyleMarksForTest();
+                int cleared = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("清除标记后恢复", cleared == original && form.StyleMarkCountForTest == 0 ? "yes" : "no", "yes");
+            }
             if (send is not null && recv is not null)
             {
                 CheckText("接收区高于发送区", recv.Height > send.Height * 3 ? "yes" : "no", "yes");

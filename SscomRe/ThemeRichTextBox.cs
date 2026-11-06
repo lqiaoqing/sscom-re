@@ -23,8 +23,8 @@ internal sealed class ThemeRichTextBox : RichTextBox
     {
         base.OnHandleCreated(e);
         Theme.TryDarkNative(Handle);
-        // 日志只追加，不需要撤销。关掉撤销缓冲，避免持续接收时内存和排版一直涨。
-        SendMessage(Handle, EM_SETUNDOLIMIT, IntPtr.Zero, IntPtr.Zero);
+        // 接收仍会追加。撤销只留有限步，供显示栏里的删除、粘贴和手工修改使用。
+        SendMessage(Handle, EM_SETUNDOLIMIT, (IntPtr)40, IntPtr.Zero);
     }
 
     [DllImport("user32.dll")]

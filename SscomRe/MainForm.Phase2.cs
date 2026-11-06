@@ -707,6 +707,17 @@ public sealed partial class MainForm
             Tag = "log",
         };
         _recvBox.ContextMenuStrip = BuildLogContextMenu();
+        _recvBox.MouseDown += (_, e) =>
+        {
+            // 没有双击高亮时，单击不能做任何扫描。有高亮时也只清那一小段。
+            if (e.Button != MouseButtons.Left || e.Clicks > 1 || !_smartHighlight) return;
+            CancelSmartHighlight();
+        };
+        _recvBox.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            BeginInvoke(new Action(HighlightDoubleClicked));
+        };
 
         var logBar = BuildLogBar();
         var composer = BuildComposer();
@@ -854,35 +865,74 @@ public sealed partial class MainForm
             Padding = new Padding(0),
             BackColor = Theme.Surface2,
         };
-        int searchW = Math.Max(200, Theme.Scale(this, 210));
+        int searchW = Math.Max(220, Theme.Scale(this, 230));
         int searchH = Font.Height + 8;
-        int countW = 52;
         _searchHost = new Panel
         {
             Width = searchW,
             Height = searchH,
             Margin = new Padding(0, 0, 4, 0),
-            BackColor = Theme.Surface2,
+            BackColor = Theme.Field,
         };
         _searchBox = new ThemeTextBox
         {
-            Width = searchW - countW,
-            Height = searchH,
+            BorderStyle = BorderStyle.None,
             PlaceholderText = "搜索日志  Enter",
             Margin = new Padding(0),
+            BackColor = Theme.Field,
         };
         _searchCount = new Label
         {
-            Width = countW,
-            Height = searchH,
-            Left = searchW - countW,
             TextAlign = ContentAlignment.MiddleRight,
             ForeColor = Theme.Accent,
-            BackColor = Theme.Surface2,
+            BackColor = Theme.Field,
             Font = new Font(Font.FontFamily, Math.Max(7.5F, Font.Size - 0.5F)),
         };
+        _searchDrop = new Panel
+        {
+            Cursor = Cursors.Hand,
+            BackColor = Theme.Field,
+        };
+        _searchDrop.Paint += (_, e) =>
+        {
+            Rectangle bounds = _searchDrop.ClientRectangle;
+            int cx = bounds.Width / 2;
+            int cy = bounds.Height / 2;
+            int size = Math.Max(3, bounds.Height / 5);
+            using var pen = new Pen(_searchBox.Focused ? Theme.Accent : Theme.Muted, 1.4F);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.DrawLines(pen, new[]
+            {
+                new Point(cx - size, cy - size / 2),
+                new Point(cx, cy + size / 2),
+                new Point(cx + size, cy - size / 2),
+            });
+        };
+        _searchDrop.Click += (_, _) => ToggleSearchHistory();
+        _searchHost.Paint += (_, e) =>
+        {
+            Color line = _searchBox.Focused ? Theme.Accent : Theme.Border;
+            using var pen = new Pen(line);
+            e.Graphics.DrawRectangle(pen, 0, 0, _searchHost.Width - 1, _searchHost.Height - 1);
+        };
+        _searchBox.GotFocus += (_, _) => _searchHost.Invalidate();
+        _searchBox.LostFocus += (_, _) => _searchHost.Invalidate();
         _searchHost.Controls.Add(_searchBox);
         _searchHost.Controls.Add(_searchCount);
+        _searchHost.Controls.Add(_searchDrop);
+        LayoutSearchField(searchW);
+        _searchHistoryPanel = new Panel
+        {
+            Visible = false,
+            BackColor = Theme.Surface,
+            AutoScroll = true,
+        };
+        _searchHistoryPanel.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Theme.Border);
+            e.Graphics.DrawRectangle(pen, 0, 0, _searchHistoryPanel.Width - 1, _searchHistoryPanel.Height - 1);
+        };
+        Controls.Add(_searchHistoryPanel);
         _searchBox.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -901,6 +951,10 @@ public sealed partial class MainForm
         };
         _searchBox.TextChanged += (_, _) =>
         {
+            _smartHighlight = false;
+            _smartQuery = "";
+            _reapplySearchAfterRender = false;
+            _reapplySmartQuery = "";
             SetSearchCount("");
             SetSearchStatus("");
             ClearSearchHighlight();
@@ -936,8 +990,10 @@ public sealed partial class MainForm
         _searchUp.Click += (_, _) => SearchNext(false);
         _searchDown.Click += (_, _) => SearchNext(true);
         _searchRules.Click += (_, _) => ToggleSearchPanel();
+        _rowTip.SetToolTip(_searchDrop, "最近 15 条搜索");
         _rowTip.SetToolTip(_searchUp, "上一处");
         _rowTip.SetToolTip(_searchDown, "下一处");
+        _rowTip.SetToolTip(_searchBox, "Ctrl+F 放入选中文字，Enter 搜索并高亮全部");
         _rowTip.SetToolTip(_searchRules, "查找规则：循环、全词、大小写、普通或正则");
         _searchPanel = BuildSearchPanel();
         Controls.Add(_searchPanel);
@@ -1120,15 +1176,13 @@ public sealed partial class MainForm
             if (_searchHost.Width != wanted)
             {
                 _searchHost.Width = wanted;
-                const int countW = 52;
-                _searchBox.Width = wanted - countW;
-                _searchCount.Left = _searchBox.Width;
+                LayoutSearchField(wanted);
             }
             if (_searchHost.Visible != showSearch) _searchHost.Visible = showSearch;
             if (_searchUp.Visible != showSearch) _searchUp.Visible = showSearch;
             if (_searchDown.Visible != showSearch) _searchDown.Visible = showSearch;
             if (_searchRules.Visible != showSearch) _searchRules.Visible = showSearch;
-            if (!showSearch && ReferenceEquals(_openFlyout, _searchPanel)) CloseFlyout();
+            if (!showSearch && (_openFlyout == _searchPanel || _openFlyout == _searchHistoryPanel)) CloseFlyout();
         }
         if (_logSubLabel is not null && _logSubLabel.Visible != showSub) _logSubLabel.Visible = showSub;
     }
@@ -1611,6 +1665,96 @@ public sealed partial class MainForm
         ResearchFromHere();
     }
 
+    private void LayoutSearchField(int hostWidth)
+    {
+        if (_searchHost is null || _searchBox is null || _searchCount is null || _searchDrop is null) return;
+        int arrowW = Math.Max(18, _searchHost.Height - 2);
+        const int countW = 48;
+        int innerH = Math.Max(1, _searchHost.Height - 2);
+        int boxW = Math.Max(40, hostWidth - countW - arrowW - 2);
+        _searchBox.SetBounds(1, 1, boxW, innerH);
+        _searchCount.SetBounds(1 + boxW, 1, countW, innerH);
+        _searchDrop.SetBounds(1 + boxW + countW, 1, Math.Max(12, hostWidth - boxW - countW - 2), innerH);
+    }
+
+    private void ToggleSearchHistory()
+    {
+        if (_searchHistoryPanel is null || _searchDrop is null || _searchHost is null) return;
+        if (ReferenceEquals(_openFlyout, _searchHistoryPanel))
+        {
+            CloseFlyout();
+            return;
+        }
+        if ((DateTime.UtcNow - _flyoutClosedAt).TotalMilliseconds < 200 &&
+            ReferenceEquals(_flyoutClosedAnchor, _searchDrop)) return;
+        if (_searchHistory.Count == 0)
+        {
+            ShowToast("暂无搜索记录");
+            return;
+        }
+        ClosePortPopup(false);
+        CloseFlyout();
+        FillSearchHistoryPanel();
+        Point below = PointToClient(_searchHost.PointToScreen(new Point(0, _searchHost.Height)));
+        int width = _searchHost.Width;
+        int margin = Theme.Scale(this, 4);
+        int maxX = Math.Max(margin, ClientSize.Width - width - margin);
+        int maxY = Math.Max(margin, ClientSize.Height - _searchHistoryPanel.Height - margin);
+        _searchHistoryPanel.Location = new Point(
+            Math.Max(margin, Math.Min(below.X, maxX)),
+            Math.Max(margin, Math.Min(below.Y + 1, maxY)));
+        _searchHistoryPanel.Visible = true;
+        _searchHistoryPanel.BringToFront();
+        _openFlyout = _searchHistoryPanel;
+        _openFlyoutAnchor = _searchDrop;
+    }
+
+    private void FillSearchHistoryPanel()
+    {
+        while (_searchHistoryPanel.Controls.Count > 0)
+        {
+            Control child = _searchHistoryPanel.Controls[0];
+            _searchHistoryPanel.Controls.RemoveAt(0);
+            child.Dispose();
+        }
+        _searchHistoryPanel.BackColor = Theme.Surface;
+        int rowH = Math.Max(22, Font.Height + 8);
+        int width = Math.Max(120, _searchHost.Width);
+        int full = 2 + _searchHistory.Count * rowH;
+        int cap = Theme.Scale(this, 280);
+        bool scroll = full > cap;
+        int rowW = width - (scroll ? SystemInformation.VerticalScrollBarWidth : 0) - 2;
+        int y = 1;
+        foreach (string query in _searchHistory)
+        {
+            string picked = query;
+            var row = new Label
+            {
+                Text = query.Replace("\r", " ").Replace("\n", " "),
+                AutoEllipsis = true,
+                AutoSize = false,
+                Bounds = new Rectangle(1, y, Math.Max(40, rowW), rowH),
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Theme.Text,
+                BackColor = Theme.Surface,
+                Cursor = Cursors.Hand,
+                Padding = new Padding(8, 0, 6, 0),
+            };
+            row.MouseEnter += (_, _) => row.BackColor = Theme.Hover;
+            row.MouseLeave += (_, _) => row.BackColor = Theme.Surface;
+            row.Click += (_, _) =>
+            {
+                CloseFlyout();
+                UseSearchHistory(picked);
+            };
+            _searchHistoryPanel.Controls.Add(row);
+            y += rowH;
+        }
+        _searchHistoryPanel.Width = width;
+        _searchHistoryPanel.AutoScroll = scroll;
+        _searchHistoryPanel.Height = Math.Min(full, cap);
+    }
+
     private void ToggleSearchPanel()
     {
         if (ReferenceEquals(_openFlyout, _searchPanel))
@@ -1703,6 +1847,12 @@ public sealed partial class MainForm
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.F))
+        {
+            if (_commandPalette is { Visible: true }) CloseCommandPalette();
+            FocusSearchWithSelection();
+            return true;
+        }
         if (keyData == (Keys.Control | Keys.K))
         {
             ToggleCommandPalette();
@@ -1722,6 +1872,22 @@ public sealed partial class MainForm
             !(_tailCombo?.DroppedDown ?? false) && !(_verifyBox?.DroppedDown ?? false))
         {
             CloseFlyout();
+            return true;
+        }
+        if (keyData == Keys.Escape && (_searchMarks.Count > 0 || _smartHighlight))
+        {
+            _smartHighlight = false;
+            _smartQuery = "";
+            _reapplySmartQuery = "";
+            _reapplySearchAfterRender = false;
+            ClearSearchHighlight();
+            if (_searchBox is { ContainsFocus: true })
+            {
+                _searchBox.Clear();
+                SetSearchCount("");
+                SetSearchStatus("");
+                _recvBox.Focus();
+            }
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);

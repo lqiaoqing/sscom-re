@@ -65,6 +65,19 @@ internal sealed class MainTraceWindow : Form
     private readonly List<(MainTraceTimelineItem Item, Rectangle Rect)> _timelineRects = new();
     private int _messageVisibleRows = 1;
     private int _timelineVisibleRows = 1;
+    private Rectangle _messageScrollHit;
+    private Rectangle _messageScrollRail;
+    private Rectangle _messageScrollThumb;
+    private int _messageScrollTotal;
+    private int _messageScrollPage;
+    private Rectangle _timelineScrollHit;
+    private Rectangle _timelineScrollRail;
+    private Rectangle _timelineScrollThumb;
+    private int _timelineScrollTotal;
+    private int _timelineScrollPage;
+    private int _scrollDrag;
+    private int _scrollGrab;
+    private bool _eatClick;
 
     internal MainTraceWindow(Func<MainTraceView> snapshot, Func<string> sourceLabel)
     {
@@ -388,6 +401,11 @@ internal sealed class MainTraceWindow : Form
 
     private void OnBodyClick(Point point)
     {
+        if (_eatClick)
+        {
+            _eatClick = false;
+            return;
+        }
         if (_pauseRect.Contains(point))
         {
             TogglePause();
@@ -542,17 +560,75 @@ internal sealed class MainTraceWindow : Form
     private int MessageTotal() =>
         _messageTab == MessageTab.Up ? _view.Reports.Count : _view.Downlinks.Count;
 
+    private IEnumerable<MainTraceTimelineItem> TimelineInView() =>
+        _diagnosticView ? _view.Timeline : _view.Timeline.Where(item => !item.Diagnostic);
+
+    private int CountInView(TimelineCategory category)
+    {
+        if (category == TimelineCategory.All) return TimelineInView().Count();
+        return TimelineInView().Count(item => CategoryOf(item.Kind) == category);
+    }
+
     private List<MainTraceTimelineItem> FilteredTimeline()
     {
-        IEnumerable<MainTraceTimelineItem> items = _diagnosticView
-            ? _view.Timeline
-            : _view.Timeline.Where(item => !item.Diagnostic);
+        IEnumerable<MainTraceTimelineItem> items = TimelineInView();
         if (_timelineCategory != TimelineCategory.All)
-        {
             items = items.Where(item => CategoryOf(item.Kind) == _timelineCategory);
-        }
         return items.ToList();
     }
+
+    private bool TryScrollDown(Point point)
+    {
+        if (_categoryMenuOpen) return false;
+        if (BeginScroll(point, _timelineScrollHit, _timelineScrollThumb, _timelineScrollRail,
+                _timelineScrollTotal, _timelineScrollPage, 2))
+            return true;
+        return BeginScroll(point, _messageScrollHit, _messageScrollThumb, _messageScrollRail,
+            _messageScrollTotal, _messageScrollPage, 1);
+    }
+
+    private bool BeginScroll(Point point, Rectangle hit, Rectangle thumb, Rectangle rail, int total, int page, int which)
+    {
+        if (total <= page || hit.IsEmpty || !hit.Contains(point)) return false;
+        _scrollDrag = which;
+        _eatClick = true;
+        if (thumb.Contains(point))
+            _scrollGrab = point.Y - thumb.Y;
+        else
+        {
+            _scrollGrab = Math.Max(1, thumb.Height) / 2;
+            MoveScroll(point);
+        }
+        return true;
+    }
+
+    private void MoveScroll(Point point)
+    {
+        if (_scrollDrag == 0) return;
+        bool timeline = _scrollDrag == 2;
+        Rectangle rail = timeline ? _timelineScrollRail : _messageScrollRail;
+        int thumbH = timeline ? _timelineScrollThumb.Height : _messageScrollThumb.Height;
+        int total = timeline ? _timelineScrollTotal : _messageScrollTotal;
+        int page = timeline ? _timelineScrollPage : _messageScrollPage;
+        if (rail.Height <= 0 || thumbH <= 0) return;
+        int travel = Math.Max(1, rail.Height - thumbH);
+        int thumbY = Math.Max(rail.Y, Math.Min(rail.Bottom - thumbH, point.Y - _scrollGrab));
+        int max = Math.Max(0, total - page);
+        int scroll = (int)Math.Round((thumbY - rail.Y) / (double)travel * max);
+        if (timeline)
+        {
+            if (_timelineScroll == scroll) return;
+            _timelineScroll = scroll;
+        }
+        else
+        {
+            if (_messageScroll == scroll) return;
+            _messageScroll = scroll;
+        }
+        Invalidate(true);
+    }
+
+    private void EndScroll() => _scrollDrag = 0;
 
     private static TimelineCategory CategoryOf(MainTraceEventKind kind) => kind switch
     {
@@ -576,17 +652,6 @@ internal sealed class MainTraceWindow : Form
         _ => "全部",
     };
 
-    private static int CategoryCount(MainTraceTimelineCounts counts, TimelineCategory category) => category switch
-    {
-        TimelineCategory.Report => counts.Report,
-        TimelineCategory.State => counts.State,
-        TimelineCategory.Network => counts.Network,
-        TimelineCategory.Sensor => counts.Sensor,
-        TimelineCategory.Alert => counts.Alert,
-        TimelineCategory.Camera => counts.Camera,
-        _ => counts.All,
-    };
-
     private sealed class Body : Control
     {
         private readonly MainTraceWindow _owner;
@@ -604,6 +669,22 @@ internal sealed class MainTraceWindow : Form
                 Rectangle timelineList = _owner._timelineListRect;
                 if (messageList.Contains(point)) _owner.OnMessageWheel(e.Delta);
                 else if (timelineList.Contains(point)) _owner.OnTimelineWheel(e.Delta);
+            };
+            MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                if (!_owner.TryScrollDown(e.Location)) return;
+                Capture = true;
+            };
+            MouseMove += (_, e) =>
+            {
+                if (Capture) _owner.MoveScroll(e.Location);
+            };
+            MouseUp += (_, e) =>
+            {
+                if (!Capture) return;
+                Capture = false;
+                _owner.EndScroll();
             };
             MouseClick += (_, e) => owner.OnBodyClick(e.Location);
         }
@@ -1371,6 +1452,7 @@ internal sealed class MainTraceWindow : Form
                 DrawText(g, empty, _owner._eventFont,
                     new Rectangle(list.X + S(11), list.Y, list.Width - S(22), list.Height), Theme.Dim,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                DrawScrollbar(g, list, 0, 0, 1, false);
             }
             else
             {
@@ -1395,7 +1477,7 @@ internal sealed class MainTraceWindow : Form
                         _owner._messageRects.Add((null, item, row));
                     }
                 }
-                DrawScrollbar(g, list, _owner._messageScroll, limit, visible);
+                DrawScrollbar(g, list, _owner._messageScroll, limit, visible, false);
             }
             int detailY = rect.Bottom - detailH;
             DrawDetailBackground(g, rect, detailY);
@@ -1647,6 +1729,7 @@ internal sealed class MainTraceWindow : Form
                 DrawText(g, "暂无事件 · 等待主日志", _owner._eventFont,
                     new Rectangle(list.X + S(11), list.Y, list.Width - S(22), list.Height), Theme.Dim,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                DrawScrollbar(g, list, 0, 0, 1, true);
             }
             else
             {
@@ -1673,7 +1756,7 @@ internal sealed class MainTraceWindow : Form
                     DrawTimelineRow(g, row, item);
                     _owner._timelineRects.Add((item, row));
                 }
-                DrawScrollbar(g, list, _owner._timelineScroll, items.Count, visible);
+                DrawScrollbar(g, list, _owner._timelineScroll, items.Count, visible, true);
             }
             int detailY = rect.Bottom - detailH;
             DrawDetailBackground(g, rect, detailY);
@@ -1725,7 +1808,7 @@ internal sealed class MainTraceWindow : Form
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 
             string categoryText = CategoryName(_owner._timelineCategory) + " "
-                                  + CategoryCount(_owner._view.TimelineCounts, _owner._timelineCategory) + " ▾";
+                                  + _owner.CountInView(_owner._timelineCategory) + " ▾";
             int categoryW = Measure(categoryText, _owner._chipFont).Width + S(14);
             var categoryRect = new Rectangle(rect.Right - pad - categoryW, y, categoryW, chipH);
             _owner._categoryRect = categoryRect;
@@ -1778,7 +1861,7 @@ internal sealed class MainTraceWindow : Form
                     using var brush = new SolidBrush(Theme.WithAlpha(Theme.IsLight ? 22 : 28, Theme.Accent));
                     g.FillPath(brush, path);
                 }
-                int count = CategoryCount(_owner._view.TimelineCounts, category);
+                int count = _owner.CountInView(category);
                 string name = CategoryName(category);
                 DrawText(g, name, _owner._chipFont,
                     new Rectangle(item.X + S(8), item.Y, item.Width - S(50), itemH),
@@ -1792,7 +1875,7 @@ internal sealed class MainTraceWindow : Form
             }
             using (var pen = new Pen(Theme.BorderSoft, 1))
                 g.DrawLine(pen, x + S(9), iy - S(2), rect.Right - S(9), iy - S(2));
-            DrawText(g, "会话总数，含诊断", _owner._tinyFont,
+            DrawText(g, "最多保留 " + MainTraceParser.MaxEvents + " 条", _owner._tinyFont,
                 new Rectangle(x + S(9), iy, menuW - S(18), S(18)), Theme.Dim,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         }
@@ -1852,19 +1935,55 @@ internal sealed class MainTraceWindow : Form
                 TextFormatFlags.Left | TextFormatFlags.SingleLine);
         }
 
-        private void DrawScrollbar(Graphics g, Rectangle list, int scroll, int total, int visible)
+        private void DrawScrollbar(Graphics g, Rectangle list, int scroll, int total, int visible, bool timeline)
         {
-            if (total <= visible) return;
-            int railX = list.Right - S(4);
-            var rail = new Rectangle(railX, list.Y + S(3), S(3), list.Height - S(6));
-            using (var brush = new SolidBrush(Theme.WithAlpha(Theme.IsLight ? 35 : 55, Theme.BorderSoft)))
+            if (timeline)
+            {
+                _owner._timelineScrollHit = Rectangle.Empty;
+                _owner._timelineScrollRail = Rectangle.Empty;
+                _owner._timelineScrollThumb = Rectangle.Empty;
+                _owner._timelineScrollTotal = 0;
+                _owner._timelineScrollPage = 0;
+            }
+            else
+            {
+                _owner._messageScrollHit = Rectangle.Empty;
+                _owner._messageScrollRail = Rectangle.Empty;
+                _owner._messageScrollThumb = Rectangle.Empty;
+                _owner._messageScrollTotal = 0;
+                _owner._messageScrollPage = 0;
+            }
+            if (total <= visible || visible <= 0 || list.Height <= S(12)) return;
+            int barW = S(5);
+            int railX = list.Right - barW - S(2);
+            var rail = new Rectangle(railX, list.Y + S(3), barW, Math.Max(1, list.Height - S(6)));
+            var hit = new Rectangle(list.Right - S(16), list.Y, S(16), list.Height);
+            using (var brush = new SolidBrush(Theme.WithAlpha(Theme.IsLight ? 40 : 60, Theme.BorderSoft)))
                 g.FillRectangle(brush, rail);
-            double fraction = visible / (double)total;
-            int thumbH = Math.Max(S(20), (int)Math.Round(rail.Height * fraction));
+            int thumbH = Math.Max(S(28), (int)Math.Round(rail.Height * (visible / (double)total)));
+            if (thumbH > rail.Height) thumbH = rail.Height;
             int max = Math.Max(1, total - visible);
             int thumbY = rail.Y + (int)Math.Round((rail.Height - thumbH) * (scroll / (double)max));
-            using var thumb = new SolidBrush(Theme.WithAlpha(Theme.IsLight ? 80 : 120, Theme.Muted));
-            g.FillRectangle(thumb, rail.X, thumbY, rail.Width, thumbH);
+            if (thumbY > rail.Bottom - thumbH) thumbY = rail.Bottom - thumbH;
+            var thumb = new Rectangle(rail.X, thumbY, rail.Width, thumbH);
+            using (var brush = new SolidBrush(Theme.WithAlpha(Theme.IsLight ? 140 : 170, Theme.Muted)))
+                g.FillRectangle(brush, thumb);
+            if (timeline)
+            {
+                _owner._timelineScrollHit = hit;
+                _owner._timelineScrollRail = rail;
+                _owner._timelineScrollThumb = thumb;
+                _owner._timelineScrollTotal = total;
+                _owner._timelineScrollPage = visible;
+            }
+            else
+            {
+                _owner._messageScrollHit = hit;
+                _owner._messageScrollRail = rail;
+                _owner._messageScrollThumb = thumb;
+                _owner._messageScrollTotal = total;
+                _owner._messageScrollPage = visible;
+            }
         }
 
         private void DrawCardHeader(Graphics g, Rectangle rect, int pad, string title, string note, Color color)

@@ -27,6 +27,8 @@ public sealed partial class MainForm : Form
     private ThemeButton _searchUp = null!;
     private ThemeButton _searchDown = null!;
     private ThemeButton _searchRules = null!;
+    private Panel _searchDrop = null!;
+    private Panel _searchHistoryPanel = null!;
     private Panel _searchPanel = null!;
     private Label _searchStatus = null!;
     private ThemeCheckBox _searchWrapBox = null!;

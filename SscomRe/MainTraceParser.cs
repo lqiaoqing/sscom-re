@@ -615,7 +615,7 @@ internal sealed record MainTraceView
 /// </summary>
 internal sealed class MainTraceParser
 {
-    private const int MaxEvents = 300;
+    internal const int MaxEvents = 300;
     private const int MaxReports = 200;
     private const int MaxSyncedSamples = 128;
     private const int MaxCurrentChars = 64 * 1024;

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -12,6 +13,16 @@ public sealed partial class MainForm
 {
     private const int WM_SETREDRAW = 0x000B;
     private const int RenderChunkChars = 64 * 1024;
+    private const int MaxSearchMarks = 8000;
+    private readonly List<(int Index, int Length, int Back)> _searchMarks = new();
+    private readonly List<string> _searchHistory = new();
+    private readonly List<(int Index, int Length, int Previous, int Applied)> _styleMarks = new();
+    private readonly List<(string Text, bool All, int Index, int Length, int Style)> _styleOps = new();
+    private const int MaxSearchHistory = 15;
+    private bool _smartHighlight;
+    private string _smartQuery = "";
+    private bool _reapplySearchAfterRender;
+    private string _reapplySmartQuery = "";
     private bool _scrollLatestScheduled;
 
     // 整屏重画按块异步进行：单块 RTF 插入只有几十毫秒，避免 1M 字符一次重建把界面冻住。
@@ -163,7 +174,11 @@ public sealed partial class MainForm
         _renderSelStart = _recvBox.SelectionStart;
         _renderSelLen = _recvBox.SelectionLength;
         _renderScroll = GetRecvScroll();
+        _reapplySmartQuery = _smartHighlight ? _smartQuery : "";
+        _reapplySearchAfterRender = _reapplySmartQuery.Length == 0
+            && _searchMarks.Count > 0 && _searchBox is { TextLength: > 0 };
         ClearSearchHighlight();
+        _styleMarks.Clear();
 
         CancelRenderLog();                     // 先结束上一轮未完成的重画，恢复重绘
         int token = _renderToken;
@@ -265,6 +280,23 @@ public sealed partial class MainForm
         lock (_displayLock)
             pending = _pendingDisplay.Length > 0 || _pendingReplace is not null;
         if (pending) StartDisplayFlush();
+        ReapplySearchAfterRender();
+    }
+
+    private void ReapplySearchAfterRender()
+    {
+        ReplayStyleMarks();
+        if (_reapplySmartQuery.Length > 0)
+        {
+            string query = _reapplySmartQuery;
+            _reapplySmartQuery = "";
+            _reapplySearchAfterRender = false;
+            HighlightLiteral(query, StringComparison.OrdinalIgnoreCase);
+            return;
+        }
+        if (!_reapplySearchAfterRender) return;
+        _reapplySearchAfterRender = false;
+        if (_searchBox is { TextLength: > 0 }) SearchNext(true, advance: false);
     }
 
     /// <summary>取消未完成的整屏重画并恢复重绘；清屏/切换前调用。</summary>
@@ -492,6 +524,7 @@ public sealed partial class MainForm
             HideToast();
             return;
         }
+        RememberSearch(query);
         CompletePendingRenderLog();
         if (_displayPaused) FoldQueueIntoHold();
         bool hidden = _displayPaused && (_displayHold.Length > 0 || _displayHoldTruncated);
@@ -555,15 +588,12 @@ public sealed partial class MainForm
             }
         }
 
-        ClearSearchHighlight();
-        (int index, int length) = hits[pick];
-        _recvBox.Select(index, length);
-        _recvBox.SelectionBackColor = Theme.SearchHighlight;
-        _searchStart = index;
-        _searchLength = length;
-        _recvBox.ScrollToCaret();
+        _smartHighlight = false;
+        _smartQuery = "";
+        int painted = PaintSearchMarks(hits, pick, keepView: false);
         SetSearchCount((pick + 1) + "/" + hits.Count);
         string status = "计数：" + (pick + 1) + " / " + hits.Count;
+        if (painted < hits.Count) status += "　高亮 " + painted + " 处";
         if (wrapped) status += forward ? "　从开头继续" : "　从末尾继续";
         SetSearchStatus(status);
         HideToast();
@@ -637,22 +667,223 @@ public sealed partial class MainForm
         SearchNext(true, advance: false);
     }
 
+    private void RememberSearch(string query)
+    {
+        if (query.Length == 0) return;
+        _searchHistory.RemoveAll(item => string.Equals(item, query, StringComparison.Ordinal));
+        _searchHistory.Insert(0, query);
+        if (_searchHistory.Count > MaxSearchHistory)
+            _searchHistory.RemoveRange(MaxSearchHistory, _searchHistory.Count - MaxSearchHistory);
+    }
+
+    private void UseSearchHistory(string query)
+    {
+        if (_searchBox is null || query.Length == 0) return;
+        _searchBox.Text = query;
+        _searchBox.Focus();
+        _searchBox.SelectAll();
+        SearchNext(true, advance: false);
+    }
+
+    private void FocusSearchWithSelection()
+    {
+        if (_searchBox is null) return;
+        string selected = SelectedSearchText();
+        if (selected.Length > 0) _searchBox.Text = selected;
+        _searchBox.Focus();
+        _searchBox.SelectAll();
+    }
+
+    private string SelectedSearchText()
+    {
+        if (_recvBox is null || _recvBox.SelectionLength <= 0) return "";
+        string selected = _recvBox.SelectedText;
+        int cut = selected.IndexOfAny(new[] { '\r', '\n' });
+        if (cut >= 0) selected = selected.Substring(0, cut);
+        if (selected.Length > 500) selected = selected.Substring(0, 500);
+        return selected;
+    }
+
+    private void HighlightDoubleClicked()
+    {
+        string word = SelectedSearchText();
+        if (word.Length == 0 || word.Trim().Length == 0) return;
+        HighlightLiteral(word, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 双击高亮只处理当前看得见的一段。滚动刷新时若把整篇命中都改一遍，界面会卡住。
+    /// </summary>
+    private void HighlightLiteral(string query, StringComparison comparison)
+    {
+        if (_recvBox is null || query.Length == 0) return;
+        string text = _recvBox.Text;
+        (int start, int end) = VisibleTextSpan(text.Length);
+        var hits = new List<(int Index, int Length)>();
+        int from = start;
+        const int maxVisibleMarks = 80;
+        while (from <= end - query.Length && hits.Count < maxVisibleMarks)
+        {
+            int count = end - from;
+            int found = text.IndexOf(query, from, count, comparison);
+            if (found < 0) break;
+            hits.Add((found, query.Length));
+            from = found + Math.Max(1, query.Length);
+        }
+        if (hits.Count == 0) return;
+        int current = 0;
+        int sel = _recvBox.SelectionStart;
+        for (int i = 0; i < hits.Count; i++)
+            if (hits[i].Index == sel) { current = i; break; }
+        _smartHighlight = true;
+        _smartQuery = query;
+        PaintSearchMarks(hits, current, keepView: true);
+    }
+
+    private const int EM_GETFIRSTVISIBLELINE = 0x00CE;
+    private const int EM_LINEINDEX = 0x00BB;
+
+    /// <summary>当前视口上下各一屏。不用按坐标反查字符，那会把整篇日志排一遍。</summary>
+    private (int Start, int End) VisibleTextSpan(int length)
+    {
+        if (_recvBox is null || !_recvBox.IsHandleCreated || length <= 0) return (0, length);
+        int firstLine = (int)SendMessage(_recvBox.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+        if (firstLine < 0) firstLine = 0;
+        int lines = Math.Max(8, _recvBox.ClientSize.Height / Math.Max(1, _recvBox.Font.Height) + 1);
+        int start = (int)SendMessage(_recvBox.Handle, EM_LINEINDEX, (IntPtr)Math.Max(0, firstLine - lines), IntPtr.Zero);
+        int end = (int)SendMessage(_recvBox.Handle, EM_LINEINDEX, (IntPtr)(firstLine + lines), IntPtr.Zero);
+        if (start < 0) start = 0;
+        if (end < 0) end = length;
+        end = Math.Min(length, Math.Max(end, start));
+        int sel = _recvBox.SelectionStart;
+        int selEnd = Math.Min(length, sel + Math.Max(0, _recvBox.SelectionLength));
+        if (sel >= 0 && sel < start) start = sel;
+        if (selEnd > end) end = selEnd;
+        return (start, end);
+    }
+
+    private void CancelSmartHighlight()
+    {
+        if (!_smartHighlight) return;
+        _smartHighlight = false;
+        _smartQuery = "";
+        _reapplySmartQuery = "";
+        ClearSearchHighlight();
+    }
+
+    private int PaintSearchMarks(List<(int Index, int Length)> hits, int current, bool keepView)
+    {
+        ClearSearchHighlight();
+        if (hits.Count == 0 || _recvBox is null) return 0;
+        int paintCount = Math.Min(hits.Count, MaxSearchMarks);
+        int begin = 0;
+        if (hits.Count > paintCount)
+        {
+            begin = Math.Max(0, current - paintCount / 2);
+            if (begin + paintCount > hits.Count) begin = hits.Count - paintCount;
+        }
+        bool redraw = _recvBox.IsHandleCreated;
+        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            int length = _recvBox.TextLength;
+            for (int i = 0; i < paintCount; i++)
+            {
+                (int index, int span) = hits[begin + i];
+                if (index < 0 || span <= 0 || index + span > length) continue;
+                _recvBox.Select(index, span);
+                int back = _recvBox.SelectionBackColor.ToArgb();
+                _recvBox.SelectionBackColor = Theme.SearchHighlight;
+                _searchMarks.Add((index, span, back));
+            }
+            (int curIndex, int curSpan) = hits[Math.Max(0, Math.Min(current, hits.Count - 1))];
+            if (curIndex >= 0 && curSpan > 0 && curIndex + curSpan <= length)
+            {
+                _recvBox.Select(curIndex, curSpan);
+                _searchStart = curIndex;
+                _searchLength = curSpan;
+            }
+        }
+        finally
+        {
+            if (redraw) ShowRecvAgain(scroll);
+        }
+        if (!keepView && _searchStart >= 0 && redraw)
+        {
+            _recvBox.ScrollToCaret();
+            ShowRecvAgain(GetRecvScroll(), immediate: true);
+        }
+        return _searchMarks.Count;
+    }
+
+    /// <summary>
+    /// 关掉重绘后连续改选区，RichEdit 只 Invalidate 会留下一块空白。
+    /// 双击保持原位时不要同步重画整篇，否则滚动刷新会卡一下。
+    /// </summary>
+    private void ShowRecvAgain(Point scroll, bool immediate = false)
+    {
+        if (_recvBox is null || !_recvBox.IsHandleCreated) return;
+        SendMessage(_recvBox.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+        SetRecvScroll(scroll);
+        if (!immediate)
+        {
+            _recvBox.Invalidate();
+            return;
+        }
+        RedrawWindow(_recvBox.Handle, IntPtr.Zero, IntPtr.Zero,
+            RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
+
+    private const uint RDW_INVALIDATE = 0x0001;
+    private const uint RDW_ERASE = 0x0004;
+    private const uint RDW_UPDATENOW = 0x0100;
+    private const uint RDW_ALLCHILDREN = 0x0080;
+
+    [DllImport("user32.dll")]
+    private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
     private void ClearSearchHighlight()
     {
-        if (_searchStart < 0 || _searchStart + _searchLength > _recvBox.TextLength)
+        if (_searchMarks.Count == 0)
         {
+            _searchStart = -1;
+            _searchLength = 0;
+            return;
+        }
+        if (_recvBox is null)
+        {
+            _searchMarks.Clear();
             _searchStart = -1;
             _searchLength = 0;
             return;
         }
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
-        _recvBox.Select(_searchStart, _searchLength);
-        _recvBox.SelectionBackColor = _recvBox.BackColor;
-        _recvBox.Select(Math.Min(saveStart, _recvBox.TextLength),
-            Math.Min(saveLength, Math.Max(0, _recvBox.TextLength - saveStart)));
-        _searchStart = -1;
-        _searchLength = 0;
+        Point scroll = _recvBox.IsHandleCreated ? GetRecvScroll() : Point.Empty;
+        bool redraw = _recvBox.IsHandleCreated;
+        if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            int length = _recvBox.TextLength;
+            foreach ((int index, int span, int back) in _searchMarks)
+            {
+                if (index < 0 || span <= 0 || index + span > length) continue;
+                _recvBox.Select(index, span);
+                _recvBox.SelectionBackColor = Color.FromArgb(back);
+            }
+            _searchMarks.Clear();
+            _searchStart = -1;
+            _searchLength = 0;
+            RepaintStyleMarks();
+            int start = Math.Min(saveStart, length);
+            int len = Math.Min(saveLength, Math.Max(0, length - start));
+            _recvBox.Select(start, len);
+        }
+        finally
+        {
+            if (redraw) ShowRecvAgain(scroll);
+        }
     }
 
     private void CopyPlainLog()
@@ -697,9 +928,160 @@ public sealed partial class MainForm
         _bufferLabel.Text = "缓冲 " + percent.ToString() + "%";
     }
 
+    private static Color StyleMarkColor(int style)
+    {
+        bool light = Theme.IsLight;
+        return style switch
+        {
+            0 => light ? Color.FromArgb(127, 219, 218) : Color.FromArgb(26, 107, 106),
+            1 => light ? Color.FromArgb(245, 166, 91) : Color.FromArgb(168, 90, 18),
+            2 => light ? Color.FromArgb(242, 225, 90) : Color.FromArgb(138, 122, 20),
+            3 => light ? Color.FromArgb(201, 160, 245) : Color.FromArgb(106, 74, 154),
+            _ => light ? Color.FromArgb(143, 212, 138) : Color.FromArgb(46, 122, 69),
+        };
+    }
+
+    private void ReplayStyleMarks()
+    {
+        if (_styleOps.Count == 0 || _recvBox is null) return;
+        var ops = _styleOps.ToList();
+        _styleOps.Clear();
+        _styleMarks.Clear();
+        foreach ((string text, bool all, int index, int length, int style) in ops)
+        {
+            if (all) ApplyStyleMark(true, style, text, 0, text.Length, record: true);
+            else ApplyStyleMark(false, style, text, index, length, record: true);
+        }
+    }
+
+    private void ApplyStyleMark(bool all, int style)
+    {
+        if (_recvBox is null || _recvBox.SelectionLength <= 0) return;
+        string selected = SelectedSearchText();
+        if (all && selected.Length == 0) return;
+        int index = _recvBox.SelectionStart;
+        int length = _recvBox.SelectionLength;
+        ApplyStyleMark(all, style, all ? selected : _recvBox.SelectedText, index, length, record: true);
+    }
+
+    private void ApplyStyleMark(bool all, int style, string needle, int index, int length, bool record)
+    {
+        if (_recvBox is null) return;
+        if (all && needle.Length == 0) return;
+        bool hadSearch = _searchMarks.Count > 0 && _searchBox is { TextLength: > 0 };
+        if (hadSearch) ClearSearchHighlight();
+        var ranges = new List<(int Index, int Length)>();
+        if (all)
+        {
+            bool matchCase = _searchCaseBox is { Checked: true };
+            StringComparison comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            string text = _recvBox.Text;
+            int from = 0;
+            while (from <= text.Length - needle.Length && ranges.Count < MaxSearchMarks)
+            {
+                int found = text.IndexOf(needle, from, comparison);
+                if (found < 0) break;
+                ranges.Add((found, needle.Length));
+                from = found + Math.Max(1, needle.Length);
+            }
+        }
+        else if (index >= 0 && length > 0 && index + length <= _recvBox.TextLength)
+        {
+            ranges.Add((index, length));
+        }
+        if (ranges.Count == 0) 
+        {
+            if (hadSearch) SearchNext(true, advance: false);
+            return;
+        }
+        if (record) _styleOps.Add((needle, all, index, length, style));
+        Color color = StyleMarkColor(style);
+        bool redraw = _recvBox.IsHandleCreated;
+        int saveStart = _recvBox.SelectionStart;
+        int saveLength = _recvBox.SelectionLength;
+        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            int textLength = _recvBox.TextLength;
+            foreach ((int at, int span) in ranges)
+            {
+                if (at < 0 || span <= 0 || at + span > textLength) continue;
+                _recvBox.Select(at, span);
+                _styleMarks.Add((at, span, _recvBox.SelectionBackColor.ToArgb(), color.ToArgb()));
+                _recvBox.SelectionBackColor = color;
+            }
+            int start = Math.Min(saveStart, textLength);
+            int keep = Math.Min(saveLength, Math.Max(0, textLength - start));
+            _recvBox.Select(start, keep);
+        }
+        finally
+        {
+            if (redraw) ShowRecvAgain(scroll);
+        }
+    }
+
+    /// <summary>单击和取消搜索都不能抹掉颜色标记，只有「清除标记」才恢复原来的底色。</summary>
+    private void RepaintStyleMarks()
+    {
+        if (_styleMarks.Count == 0 || _recvBox is null) return;
+        int length = _recvBox.TextLength;
+        foreach ((int at, int span, int _, int applied) in _styleMarks)
+        {
+            if (at < 0 || span <= 0 || at + span > length) continue;
+            _recvBox.Select(at, span);
+            _recvBox.SelectionBackColor = Color.FromArgb(applied);
+        }
+    }
+
+    private void ClearStyleMarks()
+    {
+        if (_recvBox is null) return;
+        bool hadSearch = _searchMarks.Count > 0 && _searchBox is { TextLength: > 0 };
+        if (hadSearch) ClearSearchHighlight();
+        bool redraw = _recvBox.IsHandleCreated;
+        int saveStart = _recvBox.SelectionStart;
+        int saveLength = _recvBox.SelectionLength;
+        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            int textLength = _recvBox.TextLength;
+            for (int i = _styleMarks.Count - 1; i >= 0; i--)
+            {
+                (int at, int span, int previous, int _) = _styleMarks[i];
+                if (at < 0 || span <= 0 || at + span > textLength) continue;
+                _recvBox.Select(at, span);
+                _recvBox.SelectionBackColor = Color.FromArgb(previous);
+            }
+            _styleMarks.Clear();
+            _styleOps.Clear();
+            int start = Math.Min(saveStart, textLength);
+            int keep = Math.Min(saveLength, Math.Max(0, textLength - start));
+            _recvBox.Select(start, keep);
+        }
+        finally
+        {
+            if (redraw) ShowRecvAgain(scroll);
+        }
+        if (hadSearch) SearchNext(true, advance: false);
+    }
+
     private ContextMenuStrip BuildLogContextMenu()
     {
         var menu = new ContextMenuStrip();
+        var undo = new ToolStripMenuItem("撤销");
+        undo.ShortcutKeyDisplayString = "Ctrl+Z";
+        undo.Click += (_, _) =>
+        {
+            if (_recvBox.CanUndo) _recvBox.Undo();
+        };
+        var redo = new ToolStripMenuItem("重做");
+        redo.ShortcutKeyDisplayString = "Ctrl+Y";
+        redo.Click += (_, _) =>
+        {
+            if (_recvBox.CanRedo) _recvBox.Redo();
+        };
         var copy = new ToolStripMenuItem("复制");
         copy.Click += (_, _) =>
         {
@@ -716,16 +1098,64 @@ public sealed partial class MainForm
         };
         var clear = new ToolStripMenuItem("清除窗口");
         clear.Click += (_, _) => ClearReceive();
+        var markAll = new ToolStripMenuItem("标记全部");
+        var markOne = new ToolStripMenuItem("标记此处");
+        FillStyleMenu(markAll, true);
+        FillStyleMenu(markOne, false);
+        var clearMarks = new ToolStripMenuItem("清除标记");
+        clearMarks.Click += (_, _) => ClearStyleMarks();
         var rtf = new ToolStripMenuItem("另存为带颜色日志（RTF）...");
         rtf.Click += (_, _) => SaveColoredLogRtf();
         var html = new ToolStripMenuItem("另存为带颜色日志（HTML）...");
         html.Click += (_, _) => SaveColoredLogHtml();
         menu.Items.AddRange(new ToolStripItem[]
         {
-            copy, plain, new ToolStripSeparator(), all, clear, new ToolStripSeparator(), rtf, html,
+            undo, redo, new ToolStripSeparator(),
+            copy, plain, new ToolStripSeparator(),
+            all, clear, new ToolStripSeparator(),
+            markAll, markOne, clearMarks, new ToolStripSeparator(),
+            rtf, html,
         });
+        menu.Opening += (_, _) =>
+        {
+            bool selected = _recvBox.SelectionLength > 0;
+            undo.Enabled = _recvBox.CanUndo;
+            redo.Enabled = _recvBox.CanRedo;
+            markAll.Enabled = selected;
+            markOne.Enabled = selected;
+            clearMarks.Enabled = _styleMarks.Count > 0;
+            FillStyleMenu(markAll, true);
+            FillStyleMenu(markOne, false);
+        };
         Theme.StyleContextMenu(menu);
         return menu;
+    }
+
+    private void FillStyleMenu(ToolStripMenuItem parent, bool all)
+    {
+        foreach (ToolStripItem old in parent.DropDownItems)
+            old.Image?.Dispose();
+        parent.DropDownItems.Clear();
+        for (int style = 0; style < 5; style++)
+        {
+            int picked = style;
+            var item = new ToolStripMenuItem("格式 " + (style + 1))
+            {
+                Image = StyleSwatch(StyleMarkColor(style)),
+            };
+            item.Click += (_, _) => ApplyStyleMark(all, picked);
+            parent.DropDownItems.Add(item);
+        }
+    }
+
+    private static Bitmap StyleSwatch(Color color)
+    {
+        var bmp = new Bitmap(14, 14);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(color);
+        using var pen = new Pen(Color.FromArgb(160, 0, 0, 0));
+        g.DrawRectangle(pen, 0, 0, 13, 13);
+        return bmp;
     }
 
     private ContextMenuStrip BuildSaveMenu()
@@ -840,6 +1270,31 @@ public sealed partial class MainForm
         _searchBox.Text = query;
         SearchNext(true);
         return _toast is { Visible: true };
+    }
+
+    internal int SearchMarkCountForTest => _searchMarks.Count;
+    internal IReadOnlyList<string> SearchHistoryForTest => _searchHistory;
+    internal int StyleMarkCountForTest => _styleMarks.Count;
+    internal void ApplyStyleMarkForTest(bool all, int style) => ApplyStyleMark(all, style);
+    internal void ClearStyleMarksForTest() => ClearStyleMarks();
+    internal void ClickAwayFromHighlightForTest() => CancelSmartHighlight();
+    internal int StyleColorForTest(int style) => StyleMarkColor(style).ToArgb();
+    internal string SearchBoxTextForTest => _searchBox?.Text ?? "";
+    internal void FocusSearchFromSelectionForTest() => FocusSearchWithSelection();
+    internal void OpenSearchHistoryForTest() => ToggleSearchHistory();
+    internal bool SearchHistoryOpenForTest => _searchHistoryPanel is { Visible: true };
+    internal void HighlightDoubleClickForTest() => HighlightDoubleClicked();
+    internal void ClearSearchForTest()
+    {
+        _smartHighlight = false;
+        _smartQuery = "";
+        ClearSearchHighlight();
+    }
+    internal Point RecvScrollForTest() => GetRecvScroll();
+    internal int RecvBackColorAtForTest(int index, int length)
+    {
+        _recvBox.Select(index, length);
+        return _recvBox.SelectionBackColor.ToArgb();
     }
 
     internal void HideToastForTest() => HideToast();
