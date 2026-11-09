@@ -962,6 +962,14 @@ internal sealed class MainTraceParser
         "blocking AT reentry", "blocking AT recv URC", "modem wakeup request",
         "mqtt_send publish delayed", "wakeup failed, reinit modem",
         "set mcu ble", "set soc ble", "mcu ble scan=", "soc ble scan=",
+        // VT2211 的日志前缀是 ".\path\file.c(N) "，没有 2310 的 "[INFO]" 标记。下面这些
+        // 业务行必须各自成条，否则编码 / 发布 / 存点三个上报阶段会粘连成一条消息，
+        // ParseEvent 只处理首个分支，链路详情会丢掉「已发布」。
+        "tracker_system_print_trail_point", "encode report ok(",
+        "mqtt client 0 publish", "mqtt client 0 connect", "mqtt client 0 subscribe",
+        "mqtt_client_open ok", "mqtt_client_close ok",
+        "gps payload pubilsh success", "tracker_mqtt_send_gps_report_ext",
+        "mqtt_send cmd:at+qmtpub",
     };
 
     private void TryFinalizeCompleteCurrent()
@@ -1064,16 +1072,30 @@ internal sealed class MainTraceParser
             return;
         }
 
+        // VT2211 沿用 2310 的头部/MOD/MQTT/QHTTP/SIG/GPS/f_spd/BAT/MEM，只把五个小写段
+        // （door/tpms/ths/ble/inpl）做显式别名。型号不匹配时走原路径，VS2310 行为逐字节不变。
+        bool vt2211 = model.StartsWith("VT2211", StringComparison.Ordinal);
         string[] mod = Fields(Section(message, "MOD"));
         string[] mqtt = Tokens(Section(message, "MQTT"));
         string[] qhttp = Tokens(Section(message, "QHTTP"));
         string[] gps = Fields(Section(message, "GPS"));
         string[] bat = Fields(Section(message, "BAT"));
-        string[] door = Fields(Section(message, "DOOR"));
-        string[] mcuBle = Fields(Section(message, "MCU_BLE"));
+        string[] door = Fields(vt2211 ? SectionAlias(message, "DOOR", "door") : Section(message, "DOOR"));
+        string[] mcuBle = Fields(vt2211 ? SectionAlias(message, "MCU_BLE", "ble") : Section(message, "MCU_BLE"));
         string[] socBle = Fields(Section(message, "SOC_BLE"));
         string[] th = Fields(Section(message, "TH"));
         string socError = Section(message, "SOC_ERR") ?? "";
+        // 2211 的 door 是槽位状态数组（无绑定数）；INV 为启动未就绪，绝不映射成 INVALID，
+        // 否则每次唤醒的 STARTUP 快照都会被计成一次 DOOR INVALID 告警。
+        string doorState = vt2211 ? AggregateDoor(door) : (door.Length >= 1 ? door[0] : "");
+        string doorBound = vt2211 ? "" : (door.Length >= 2 ? door[1] : "");
+        // 2211 的 ths 段可能带数据项（"1/3, 28.1C/65%"），界面「绑定」位只展示计数部分。
+        string tpmsBound = vt2211
+            ? BoundCount(SectionAlias(message, "TPMS", "tpms"))
+            : (Section(message, "TPMS") ?? "");
+        string thsBound = vt2211
+            ? BoundCount(SectionAlias(message, "THS", "ths"))
+            : (Section(message, "THS") ?? "");
         string[] mqttTokens = mqtt;
         string[] qhttpTokens = qhttp;
         string? mqttContent = Section(message, "MQTT");
@@ -1134,15 +1156,17 @@ internal sealed class MainTraceParser
             BatteryPercent = bat.Length >= 4 ? bat[3].Trim() : "",
             BatteryCapacity = bat.Length >= 5 ? FormatCapacity(bat[4]) : "",
             BatteryTemperature = bat.Length >= 6 ? FormatTemperature(bat[5]) : "",
-            DoorState = door.Length >= 1 ? door[0] : "",
-            DoorBound = door.Length >= 2 ? door[1] : "",
+            DoorState = doorState,
+            DoorBound = doorBound,
             Rpd = Section(message, "RPD") ?? "",
+            // 2211 是单 BLE：ble:[V14023,scan,act_force] 第 1 项是版本，第 2/3 项是固件缓存
+            // 动作而非 2310 的 FORCE/PERIOD 策略，不填入 Mode，也不伪造 SoC BLE。
             McuBleVersion = mcuBle.Length >= 1 ? mcuBle[0] : "",
-            McuBleMode = mcuBle.Length >= 2 ? mcuBle[1] : "",
+            McuBleMode = vt2211 ? "" : (mcuBle.Length >= 2 ? mcuBle[1] : ""),
             SocBleVersion = socBle.Length >= 1 ? socBle[0] : "",
             SocBleMode = socBle.Length >= 2 ? socBle[1] : "",
-            TpmsBound = Section(message, "TPMS") ?? "",
-            ThsBound = Section(message, "THS") ?? "",
+            TpmsBound = tpmsBound,
+            ThsBound = thsBound,
             SocVersion = Section(message, "SOC") ?? "",
             SocError = socError,
             SocErrorValue = Int(socError),
@@ -1186,8 +1210,13 @@ internal sealed class MainTraceParser
         string modem = "模组 " + previous.ModemText + " → " + snapshot.ModemText;
         if (previous.ModemState.Length > 0 && snapshot.ModemState.Length > 0
             && previous.ModemState != snapshot.ModemState)
-            AddEvent(snapshot.ModemState is "OFF" or "CLOSING" ? MainTraceEventKind.Alert : MainTraceEventKind.State,
-                modem, "快照推断", snapshot.Raw, snapshot.ModemState is "OFF" or "CLOSING");
+        {
+            // 2211 是周期唤醒设备，上报后关模组（ACTIVATED → CLOSING → OFF）是正常流程；
+            // 沿用 2310 的 OFF/CLOSING 告警会让每次唤醒都污染「最近异常」条。
+            bool modemAlert = !vt2211 && snapshot.ModemState is "OFF" or "CLOSING";
+            AddEvent(modemAlert ? MainTraceEventKind.Alert : MainTraceEventKind.State,
+                modem, "快照推断", snapshot.Raw, modemAlert);
+        }
 
         if (previous.MqttState.Length > 0 && snapshot.MqttState.Length > 0
             && previous.MqttState != snapshot.MqttState)
@@ -1647,14 +1676,32 @@ internal sealed class MainTraceParser
             return;
         }
 
-        if (text.IndexOf("mqtt publish enter ok", StringComparison.Ordinal) >= 0)
+        bool submit2310 = text.IndexOf("mqtt publish enter ok", StringComparison.Ordinal) >= 0;
+        bool submit2211 = text.IndexOf("at+qmtpub=", StringComparison.Ordinal) >= 0;
+        if (submit2310 || submit2211)
         {
-            string topic = After(text, "topic=");
-            int space = topic.IndexOf(' ');
-            if (space > 0) topic = topic.Substring(0, space);
+            string topic;
             int len = 0;
-            string lenText = After(text, "len=");
-            int.TryParse(lenText, NumberStyles.Integer, CultureInfo.InvariantCulture, out len);
+            if (submit2310)
+            {
+                topic = After(text, "topic=");
+                int space = topic.IndexOf(' ');
+                if (space > 0) topic = topic.Substring(0, space);
+                int.TryParse(After(text, "len="), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out len);
+            }
+            else
+            {
+                // VT2211: ...mqtt_send cmd:at+qmtpub=0,0,0,0,"VT2211/<IMEI>/report",927
+                int marker = text.IndexOf("at+qmtpub=", StringComparison.Ordinal);
+                int quote = text.IndexOf('"', marker);
+                int quoteEnd = quote >= 0 ? text.IndexOf('"', quote + 1) : -1;
+                topic = quoteEnd > quote ? text.Substring(quote + 1, quoteEnd - quote - 1) : "";
+                int lastComma = text.LastIndexOf(',');
+                if (lastComma > quoteEnd)
+                    int.TryParse(text.Substring(lastComma + 1).Trim(), NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out len);
+            }
             MainTraceReport? report = FindReport(r => r.SubmittedAt is null, 30, now);
             if (report is not null)
                 ReplaceReport(report, report with
@@ -2395,6 +2442,39 @@ internal sealed class MainTraceParser
         int end = text.IndexOf(']', start);
         if (end < 0) return null;
         return text.Substring(start, end - start).Trim();
+    }
+
+    /// <summary>VT2211 小写段别名。保持 Ordinal 精确匹配，不把 Section 整体改成忽略大小写。</summary>
+    private static string? SectionAlias(string text, string primary, string alias) =>
+        Section(text, primary) ?? Section(text, alias);
+
+    /// <summary>取 "reported/bound" 计数，丢弃逗号后的数据项。</summary>
+    private static string BoundCount(string? content)
+    {
+        string text = (content ?? "").Trim();
+        if (text.Length == 0) return "";
+        int comma = text.IndexOf(',');
+        return (comma >= 0 ? text.Substring(0, comma) : text).Trim();
+    }
+
+    /// <summary>
+    /// VT2211 的 door 段是槽位状态数组。任一有效槽位 OPEN 即开门，全部有效槽位 CLOSE 才关门；
+    /// 含 INV 且无有效开门时不给结论——INV 是启动未就绪，不是故障，也不计入 DOOR INVALID。
+    /// </summary>
+    private static string AggregateDoor(string[] slots)
+    {
+        bool open = false, close = false, unknown = false;
+        foreach (string slot in slots)
+        {
+            switch (slot.Trim())
+            {
+                case "OPEN": open = true; break;
+                case "CLOSE": close = true; break;
+                default: unknown = true; break;
+            }
+        }
+        if (open) return "OPEN";
+        return close && !unknown ? "CLOSE" : "";
     }
 
     private static string Scalar(string text, string key)

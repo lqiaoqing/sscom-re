@@ -2,7 +2,7 @@
 
 > 行为规格的唯一依据是 [`sscom5.13.1-rewrite-spec.md`](sscom5.13.1-rewrite-spec.md)；本文件只做工程索引、架构约定和已知取舍。
 > 当前版本 **v1.8.2**（2026-11-09 归档）。2026-11-09 把搜索/标记改为视口限域上色 + 命中缓存，消除秒级卡顿；一并归档 11-03/11-06 工作区的查找历史、颜色标记、显示栏撤销和 Trace 滑条等改动（UI-16–UI-21）。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
-> 当前状态（2026-11-09）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 搜索历史写入 `N1103`。`--selftest` **559/559** 通过。原程序、镜像和反编译源码未纳入版本库。
+> 当前状态（2026-11-09）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 搜索历史写入 `N1103`。`--selftest` **580/580** 通过。原程序、镜像和反编译源码未纳入版本库。
 
 ---
 
@@ -77,7 +77,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
   MainForm.MainTrace.cs 主日志菜单、数据入口门控、窗口生命周期
   MainTraceHarness.cs   --mt-parse / --mt-ui 离线回放与截图
   CommandPalette.cs     Ctrl+K 已保存命令面板
-  SelfTest.cs           --selftest 用例（当前 559 项）
+  SelfTest.cs           --selftest 用例（当前 580 项）
   LogBenchmark.cs       --bench-log 日志吞吐压测
   MarkBenchmark.cs      --bench-mark 搜索/标记/滚动维护耗时压测
 ```
@@ -112,7 +112,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 **验证口径：**
 
 - `dotnet build -c Release` → 0 警告 0 错误
-- `sscomRe_v1.8.2.exe --selftest` → `pass=559 fail=0`
+- `sscomRe_v1.8.2.exe --selftest` → `pass=580 fail=0`
 - 启动冒烟 ≥5 秒无 `crash.log`
 - 本次环境有 COM38/COM39，只做了接收、换口和侧栏伸缩冒烟；DTR/RTS、发送文件、定时发送与真实网口仍需在目标硬件复验
 
@@ -126,7 +126,7 @@ dotnet build -c Release
 # 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.2.exe（csproj 固定 OutputPath + AssemblyName）
 
 cd bin/net48
-./sscomRe_v1.8.2.exe --selftest          # 必须 pass=559 fail=0
+./sscomRe_v1.8.2.exe --selftest          # 必须 pass=580 fail=0
 ./sscomRe_v1.8.2.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
 ./sscomRe_v1.8.2.exe --bench-mark 1000000 # 可选：搜索/标记/滚动维护耗时，见 CHANGELOG 2026-11-09
 

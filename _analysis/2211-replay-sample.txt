@@ -1,0 +1,63 @@
+[15:06:16.417]收←◆.\..\HAL\HAL_Ble.c(
+[15:06:16.636]收←◆
+[15:06:16.636]收←◆.\..\HARDWARE\RTC\rtc.c(168) Current Time: 15-09-26 11:50:57
+[15:06:16.636]收←◆USBFS start !!
+[15:06:17.857]收←◆************************************************
+[15:06:17.857]收←◆System Restarting from "Normal Reset"...
+[15:06:17.857]收←◆************************************************
+[15:06:18.083]收←◆#03:50:58 VT2211:[1.62.45,4.0.15,48MHz,STARTUP,IDLE] MOD:[OFF] GPS:[OFF] BAT:[0,0.00V,0mA,0%] ble:[V14023,scan,act_force] inpl:[0mV,0%,absent,spec:0] tpms:[0/2] ths:[0/3] door:[INV,INV] MEM:1056
+[15:06:18.182]收←◆Mainstate BATTERY Entered Event:MSG_ID_TRACKER_CMD_IDLE
+[15:06:19.182]收←◆#03:51:00 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,GPS_ACQ] MOD:[OFF] GPS:[ON,0,0.0,0.00000,0.00000,0km/h,W,IDL,0m] f_spd:[0km/h] BAT:[0,3.76V,0mA,44%] ble:[V14023,scan,act_force] inpl:[0mV,0%,absent,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[OPEN,CLOSE] MEM:0
+[15:06:22.190]收←◆#23:06:20 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,GPS_ACQ] MOD:[OFF] GPS:[ON,2,0.9,22.70475,113.81233,1km/h,N,IDL,1m] f_spd:[1km/h] BAT:[0,3.76V,0mA,43%] ble:[V14023,scan,act_force] inpl:[0mV,0%,absent,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[OPEN,CLOSE] MEM:0
+[15:06:26.186]收←◆#23:06:24 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,SENSOR_ACQ] MOD:[OFF] GPS:[ON,2,0.9,22.70473,113.81227,0km/h,N,IDL,11m] f_spd:[1km/h] BAT:[0,3.76V,0mA,42%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[OPEN,CLOSE] MEM:0
+[15:06:26.186]收←◆.\..\HAL\HAL_Ble.c(1690) BLE sensor connect required, aborting current scan.
+[15:07:27.183]收←◆.\Tracker\TrackerBehavior.c(631) Sensor AS2521 connection timeout!
+[15:07:27.183]收←◆.\..\HAL\HAL_Ble.c(2028) BLE policy update: mode=force, charging=0, moving=0, mandatory=1, hold=1, remain:235, scan=[5,3]
+[15:07:28.184]收←◆#23:07:26 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,SENSOR_ACQ] MOD:[OFF] GPS:[ON,2,1.0,22.70469,113.81207,0km/h,N,IDL,51m] f_spd:[0km/h] BAT:[0,3.74V,0mA,40%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[OPEN,CLOSE] MEM:0
+[15:07:30.184]收←◆#23:07:28 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,PACKAGE] MOD:[OFF] GPS:[ON,2,1.0,22.70469,113.81207,0km/h,N,IDL,51m] f_spd:[0km/h] BAT:[0,3.74V,0mA,40%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[OPEN,CLOSE] MEM:0
+[15:07:30.487]收←◆.\Tracker\trackerSystem.c(1138) h_ptr=25 t_ptr=24 count=1 size:704
+[15:07:30.487]收←◆.\Tracker\trackerSystem.c(1143) tracker_system_print_trail_point: 
+[15:07:30.487]收←◆	time:1794208048 
+[15:07:30.487]收←◆	sync_to_server:0
+[15:07:30.487]收←◆	state:2 hdop:1.0 lat:22.70469 lon:113.81207 spd:0 
+[15:07:30.487]收←◆	s-door:OPEN
+[15:07:30.487]收←◆	report time(UTC): 2026-11-09 07:07:28 
+[15:07:31.355]收←◆#23:07:29 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,DATA_UL] MOD:[,,INIT,ATOK,0] MQTT:[--] QHTTP:[-- 0] SIG:00 GPS:[OFF] BAT:[0,3.74V,0mA,40%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[0/3] door:[OPEN,CLOSE] MEM:1088
+[15:07:55.181]收←◆#23:07:53 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,IDLE] MOD:[CHINA MOBILE,NBIOT,ACTIVATED,INQ_IP,0] MQTT:[Init 0] QHTTP:[Idle 0] SIG:96 GPS:[OFF] BAT:[0,3.77V,0mA,45%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.2C/65%] door:[OPEN,CLOSE] MEM:0
+[15:07:58.068]收←◆.\COMM\TrackerMqtt.c(1471)mqtt client 0 connect ok result=0 retcode=0
+[15:08:01.181]收←◆#23:07:59 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,IDLE] MOD:[CHINA MOBILE,NBIOT,ACTIVATED,INQ_IP,6] MQTT:[Conn. 0] QHTTP:[Idle 6] SIG:96 GPS:[OFF] BAT:[0,3.74V,0mA,39%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.2C/65%] door:[OPEN,CLOSE] MEM:0
+[15:08:02.690]收←◆.\COMM\TrackerMqtt.c(2028)encode report ok(927):
+[15:08:02.690]收←◆{"id":"867295072409236","ver":"2.00","t":1794208048,"updateIndex":184,"info":{"ver":"1.62.45","bl_ver":"4.0.15","md5":"055AD9A7E6438923B4C14FE9D37C9406","pwd":"1BCC69","iccid":"8933012537780176351"},"sta":{"soc":40,"cur":0,"batTemp":0,"capacity":0,"errCode":0,"doorStatus":1,"event":80},"stats":{"mileage":51,"mileageInvalid":1},"gps":{"lat":22.704693,"lng":113.812070,"spd":0,"f_spd":0,"alt":0,"hdg":28.040000,"hdop":9.600000,"state":2},"nwinfo":{"opr":"CHINA MOBILE","act":"NBIOT","lac":7458,"cid":219977539,"mcc":460,"mnc":0,"band":"LTE BAND 8","sig":96},"ble":{"ver":"14023"},"sensor":{"container":{"mac":"BE-38-30-A5-BC-E6","type":2,"power":0,"containerInPlace":3},"bleTpms":[["FA-CE-AD-AD-AD-AE",4,0,0,4,0],["FA-CE-AD-AD-AD-A1",4,0,0,4,0]],"thSensor":[["7C-D9-F4-13-F6-C9",1,1,281,65],["7C-D9-F4-13-F6-C8",1,0,8880,0],["7C-D9-F4-13-E6-0D",1,0,8880,0]],"bleDoor":[["ED-E2-F4-0A-99-9E",5,1,1],["CC-FC-86-CB-0C-6B",5,2,0]]}}
+[15:08:02.690]收←◆.\COMM\TrackerComm.c(198) tracker_mqtt_send_gps_report_ext ret=0
+[15:08:02.690]收←◆.\COMM\TrackerMqtt.c(677)mqtt_send cmd:at+qmtpub=0,0,0,0,"VT2211/867295072409236/report",927
+[15:08:02.965]收←◆.\COMM\TrackerMqtt.c(1672)mqtt client 0 publish "VT2211/867295072409236/report" "{"id":"867295072409236","ver":"2.00","t":1794208048,"sta":{"doorStatus":1}}" ok, msg_id=0, result=0
+[15:08:03.343]收←◆.\Tracker\trackerSystem.c(1138) h_ptr=25 t_ptr=25 count=0 size:704
+[15:08:03.343]收←◆.\Tracker\trackerSystem.c(1143) tracker_system_print_trail_point: 
+[15:08:03.343]收←◆	time:1794208048 
+[15:08:03.343]收←◆	sync_to_server:1
+[15:08:03.343]收←◆	state:2 hdop:1.0 lat:22.70469 lon:113.81207 spd:0 
+[15:08:03.343]收←◆	s-door:OPEN
+[15:08:03.343]收←◆	report time(UTC): 2026-11-09 07:07:28 
+[15:08:03.343]收←◆#23:08:01 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,IDLE] MOD:[CHINA MOBILE,NBIOT,ACTIVATED,INQ_IP,8] MQTT:[Pub 0] QHTTP:[Idle 8] SIG:96 GPS:[OFF] BAT:[0,3.75V,0mA,40%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.2C/65%] door:[OPEN,CLOSE] MEM:6272
+[15:08:03.343]收←◆.\COMM\TrackerMqtt.c(1680) gps payload pubilsh success
+[15:08:23.211]收←◆#23:08:22 VT2211:[1.62.45,4.0.15,48MHz,POWERDOWN,IDLE] MOD:[CLOSING] GPS:[OFF] BAT:[0,3.74V,0mA,40%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.2C/65%] door:[OPEN,CLOSE] MEM:0
+[15:08:23.261]收←◆.\Tracker\TrackerBehavior.c(141) wakeup adjusted by BLE hold_scan: remaining=179s, wakeup=240s, original=846s.
+[15:08:23.261]收←◆.\Tracker\TrackerBehavior.c(175) this wakeup lasted 125.430s, next wakeup at 23:12:22(+00:04:00),(900,1794208102,1794208048,54) PA0 Wakeup disabled
+[15:13:15.004]收←◆.\Tracker\trackerSystem.c(1143) tracker_system_print_trail_point: 
+[15:13:15.004]收←◆	time:1794208393 
+[15:13:15.004]收←◆	sync_to_server:0
+[15:13:15.004]收←◆	report time(UTC): 2026-11-09 07:13:13 
+[15:13:15.873]收←◆#23:13:14 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,DATA_UL] MOD:[,,INIT,ATOK,0] MQTT:[--] QHTTP:[-- 0] SIG:00 GPS:[OFF] BAT:[0,3.74V,0mA,39%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[0/3] door:[OPEN,CLOSE] MEM:2528
+[15:13:45.000]收←◆.\COMM\TrackerMqtt.c(2028)encode report ok(928):
+[15:13:45.000]收←◆{"id":"867295072409236","ver":"2.00","t":1794208393,"updateIndex":184,"info":{"ver":"1.62.45","bl_ver":"4.0.15","pwd":"1BCC69","iccid":"8933012537780176351"},"sta":{"soc":44,"cur":0,"batTemp":0,"capacity":0,"errCode":0,"doorStatus":1,"event":80},"stats":{"mileage":71,"mileageInvalid":0},"gps":{"lat":22.704625,"lng":113.812107,"hdop":9.700000,"state":2},"nwinfo":{"opr":"CHINA MOBILE","act":"NBIOT","sig":90},"ble":{"ver":"14023"},"sensor":{"bleTpms":[["FA-CE-AD-AD-AD-AE",4,0,0,4,0]],"thSensor":[["7C-D9-F4-13-F6-C9",1,1,282,65],["7C-D9-F4-13-F6-C8",1,0,8880,0]],"bleDoor":[["ED-E2-F4-0A-99-9E",5,1,1]]}}
+[15:13:45.000]收←◆.\COMM\TrackerComm.c(198) tracker_mqtt_send_gps_report_ext ret=0
+[15:13:45.000]收←◆.\COMM\TrackerMqtt.c(677)mqtt_send cmd:at+qmtpub=0,0,0,0,"VT2211/867295072409236/report",928
+[15:13:45.000]收←◆.\COMM\TrackerMqtt.c(1672)mqtt client 0 publish "VT2211/867295072409236/report" "{"t":1794208393,"sta":{"doorStatus":1}}" ok, msg_id=0, result=0
+[15:13:45.000]收←◆.\Tracker\trackerSystem.c(1143) tracker_system_print_trail_point: 
+[15:13:45.000]收←◆	time:1794208393 
+[15:13:45.000]收←◆	sync_to_server:1
+[15:13:45.000]收←◆	report time(UTC): 2026-11-09 07:13:13 
+[15:13:46.000]收←◆#23:13:46 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,IDLE] MOD:[CHINA MOBILE,NBIOT,ACTIVATED,INQ_IP,10] MQTT:[Pub 0] QHTTP:[Idle 10] SIG:90 GPS:[OFF] BAT:[0,3.74V,0mA,40%] ble:[V14023,scan,act_force] inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[OPEN,CLOSE] MEM:6272
+[15:13:46.000]收←◆.\COMM\TrackerMqtt.c(1680) gps payload pubilsh success
+[15:17:36.000]收←◆.\..\HAL\HAL_Ble.c(2066) BLE door close alarm, status=0.
+[15:17:37.000]收←◆#23:17:37 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,GPS_ACQ] MOD:[OFF] GPS:[ON,0,0.0,0.00000,0.00000,0km/h,W,IDL,0m] f_spd:[0km/h] BAT:[0,3.77V,0mA,44%] ble:[V14023,scan,act_force] inpl:[0mV,0%,absent,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] door:[CLOSE,CLOSE] MEM:0

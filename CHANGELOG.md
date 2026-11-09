@@ -29,6 +29,17 @@
 - 假设「截断时原地删头部前缀比清空+重插保留段便宜」：实现并实测后**不成立**。1M 上限/留 100K 的比例下要删 ~900K 字符，EM_REPLACESEL 删除+撤销拷贝比 Clear+重插 100K 更贵（avg 24ms vs 17ms）；清空撤销缓冲后也只是持平（16–17ms），且会改变撤销语义。机制已整体回退，截断仍走分块整屏重画。
 - 实验查明一个底层事实（已记入 HANDOFF §6）：RichTextBox 的 `.Text` 换行是 `\n`（1 字符），EM_GETTEXTRANGE 返回内部 `\r`（1 字符），原始数据是 `\r\n`（2 字符）；三者位置空间一致（换行都算 1），但字符串内容/长度不同，跨表示比较必须先归一。
 
+### VT2211 Trace 解析适配（15:45）
+
+`VT2211_Trace监控日志规则.md` 升到 v2.0（实采补证）；按用户口径走**方案 A**：不新增任何界面功能，日志里有的字段才显示，无来源显示 `—`。只改 `MainTraceParser.cs` 与 `SelfTest.cs`，界面文件与统计口径未动。
+
+- 快照：`VT2211` 走小写段别名 `door/tpms/ths/ble`（`SectionAlias` 保持 `Ordinal`，不把 `Section` 整体改成忽略大小写）；`door` 按槽位数组聚合（任一 OPEN 即开、全 CLOSE 才关、含 `INV` 不给结论），`INV` 不映射成 `INVALID`，避免每次唤醒误计 DOOR INVALID；`tpms/ths` 只取 `r/b` 计数；`ble[0]` 映射到 MCU BLE 版本，SoC BLE 与模式保持空；BAT 仅 4 项，容量/温度显示 `—`。
+- 事件切分：2211 用 `.\path\file.c(N) ` 前缀（无 `[INFO]`），在 `ArtifactStartFragments` 补 `tracker_system_print_trail_point` / `encode report ok(` / `mqtt client 0 publish` 等，避免编码、发布、存点三阶段粘连成一条消息。2310 的 `[INFO]` 行不受影响。
+- 提交阶段：新增 `at+qmtpub=...,"<topic>",<len>` 解析并回填 `Topic`；`t == time` + `sync_to_server:1` 的成功判定沿用 v1.8.1，未改。
+- 修正假告警：2211 是周期唤醒设备，`ACTIVATED → CLOSING/OFF` 是正常关断，不再标为「异常」；`VS2310` 行为保持不变（有回归用例）。
+- 回归语料 `_analysis/2211-replay-sample.txt`（实采节选，带主机时间戳前缀）可直接喂 `--mt-parse` / `--mt-ui`。回放结果：14 快照 / 0 解析失败、2/2 上报唯一匹配、成功率 100%、topic 正确、`doorInvalid=0`；渲染 1125×930 面板无遮挡。
+- 自检 **580/580**（新增 21 项），Release 0 警告 0 错误。D1 原始字节原件、≥30 分钟长跑样本、未观测枚举仍需设备侧补。
+
 ## v1.8.2 — 2026-11-09
 
 版本号：v1.8.2，输出 `sscomRe_v1.8.2.exe`。归档 2026-11-03 以来的工作区改动：Trace 完整/紧凑与收纳、日志查找计数与规则、查找历史与颜色标记、显示栏撤销、Trace 滑条与时间线条数（UI-16–UI-20），以及搜索/标记视口限域上色性能优化（UI-21）。自检 `pass=553 fail=0`（多次连过），Release 0 警告，冒烟通过。

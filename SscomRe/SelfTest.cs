@@ -1199,6 +1199,64 @@ internal static class SelfTest
                 "GPS:[OFF,0,0,,,0km/h,N,IDL,2m]");
             FeedMt(mtRestart, snap1 + "\r\nSystem Restarting from \"Normal Reset\"...\r\n" + noGpsAfter + "\r\n");
             CheckText("MT 重启清定位缓存", mtRestart.Snapshot().Fix?.CoordinatesText ?? "none", "none");
+
+            // —— VT2211 实采适配：沿用 2310 的界面字段，只映射差异段 ——
+            {
+                const string vtSnap = "#23:06:24 VT2211:[1.62.45,4.0.15,48MHz,BATTERY,SENSOR_ACQ] MOD:[OFF] "
+                    + "GPS:[ON,2,0.9,22.70473,113.81227,0km/h,N,IDL,11m] f_spd:[1km/h] "
+                    + "BAT:[0,3.76V,0mA,42%] ble:[V14023,scan,act_force] "
+                    + "inpl:[0mV,0%,none,spec:0] tpms:[2/2] ths:[1/3, 28.1C/65%] "
+                    + "door:[OPEN,CLOSE] MEM:0";
+                var mtVt = new MainTraceParser();
+                FeedMt(mtVt, vtSnap + "\r\n");
+                MainTraceView vt = mtVt.Snapshot();
+                CheckText("VT2211 型号固件", vt.Snapshot.Model + "/" + vt.Snapshot.Firmware, "VT2211/1.62.45");
+                CheckText("VT2211 主子状态", vt.Snapshot.MainState + "/" + vt.Snapshot.SubState, "BATTERY/SENSOR_ACQ");
+                CheckText("VT2211 电池4项", vt.Snapshot.BatteryText, "3.76 V · 42%");
+                CheckText("VT2211 容量温度未观测", vt.Snapshot.CapacityText, "—");
+                CheckText("VT2211 单BLE版本", vt.Snapshot.McuBleVersion, "V14023");
+                CheckText("VT2211 无SoC BLE", vt.Snapshot.SocBleVersion, "");
+                CheckText("VT2211 BLE动作不填模式", vt.Snapshot.McuBleMode, "");
+                CheckText("VT2211 TPMS计数", vt.Snapshot.TpmsBound, "2/2");
+                CheckText("VT2211 THS只取计数", vt.Snapshot.ThsBound, "1/3");
+                CheckText("VT2211 门磁聚合", vt.Snapshot.DoorState, "OPEN");
+                CheckText("VT2211 门磁无绑定数", vt.Snapshot.DoorBound, "");
+                CheckText("VT2211 定位缓存", vt.Fix?.CoordinatesText ?? "none", "22.70473, 113.81227");
+                CheckText("VT2211 完整解析", vt.MalformedSnapshots.ToString(), "0");
+
+                const string vtStartup = "#03:50:58 VT2211:[1.62.45,4.0.15,48MHz,STARTUP,IDLE] MOD:[OFF] GPS:[OFF] "
+                    + "BAT:[0,0.00V,0mA,0%] ble:[V14023,scan,act_force] inpl:[0mV,0%,absent,spec:0] "
+                    + "tpms:[0/2] ths:[0/3] door:[INV,INV] MEM:1056";
+                var mtInv = new MainTraceParser();
+                FeedMt(mtInv, vtStartup + "\r\n");
+                CheckText("VT2211 启动INV不计异常", mtInv.Snapshot().DoorInvalidSnapshots.ToString(), "0");
+                CheckText("VT2211 启动INV不给门态", mtInv.Snapshot().Snapshot.DoorState, "");
+                FeedMt(mtVt, vtSnap.Replace("door:[OPEN,CLOSE]", "door:[CLOSE,CLOSE]")
+                    .Replace("#23:06:24", "#23:17:37") + "\r\n");
+                CheckText("VT2211 全关门聚合", mtVt.Snapshot().Snapshot.DoorState, "CLOSE");
+
+                var mtModem = new MainTraceParser();
+                FeedMt(mtModem, vtSnap.Replace("MOD:[OFF]", "MOD:[CHINA MOBILE,NBIOT,ACTIVATED,INQ_IP,8]") + "\r\n"
+                    + vtSnap.Replace("#23:06:24", "#23:08:22").Replace("MOD:[OFF]", "MOD:[CLOSING]") + "\r\n");
+                CheckText("VT2211 正常关断不误报", mtModem.Snapshot().TimelineCounts.Alert.ToString(), "0");
+                var mt2310Modem = new MainTraceParser();
+                FeedMt(mt2310Modem, snap1 + "\r\n"
+                    + snap1.Replace("#19:07:30", "#19:07:35")
+                        .Replace("MOD:[CHN-CT,EUTRAN,POWERSAVE,INQ_IP,1]", "MOD:[CLOSING]") + "\r\n");
+                CheckText("VS2310 关断仍计异常", mt2310Modem.Snapshot().TimelineCounts.Alert > 0 ? "yes" : "no", "yes");
+
+                var mtReport = new MainTraceParser();
+                FeedMt(mtReport, ".\\COMM\\TrackerMqtt.c(2028)encode report ok(927):\r\n"
+                    + "{\"t\":1794208048,\"sta\":{\"doorStatus\":1}}\r\n");
+                FeedMt(mtReport, ".\\COMM\\TrackerMqtt.c(677)mqtt_send cmd:at+qmtpub=0,0,0,0,\"VT2211/867295072409236/report\",927\r\n");
+                FeedMt(mtReport, ".\\COMM\\TrackerMqtt.c(1672)mqtt client 0 publish \"VT2211/867295072409236/report\" \"{\"t\":1794208048}\" ok, msg_id=0, result=0\r\n");
+                FeedMt(mtReport, ".\\Tracker\\trackerSystem.c(1143) tracker_system_print_trail_point: time:1794208048 sync_to_server:1 state:2\r\n");
+                FeedMt(mtReport, "gps payload pubilsh success\r\n" + vtSnap + "\r\n");
+                MainTraceView rv = mtReport.Snapshot();
+                CheckText("VT2211 提交topic", rv.LastReport?.Topic ?? "none", "VT2211/867295072409236/report");
+                CheckText("VT2211 存点确认成功", rv.LastReport?.Outcome.ToString() ?? "none", "Success");
+                CheckText("VT2211 成功率", rv.ReportSuccessRateText, "100%");
+            }
         }
 
         // —— 主窗体：接收区占大头，选项保持一行，发送框是矮条 ——
