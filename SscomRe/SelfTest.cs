@@ -1467,6 +1467,29 @@ internal static class SelfTest
                 CheckText("清除标记去掉双击高亮", clearedClick == original ? "yes" : "no", "yes");
                 int cleared = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
                 CheckText("清除标记后恢复", cleared == original && form.StyleMarkCountForTest == 0 ? "yes" : "no", "yes");
+
+                // 视口限域上色：只涂视口附近，滚动后增量补涂、滚出的恢复底色。
+                var scrollText = new StringBuilder();
+                for (int i = 0; i < 400; i++) scrollText.Append("SCROLLWORD line ").Append(i).Append("\r\n");
+                form.AppendLogForTest(scrollText.ToString());
+                form.CompletePendingRenderLogForTest();
+                form.SearchForTest("SCROLLWORD");
+                Application.DoEvents();
+                int topHit = recv.Text.IndexOf("SCROLLWORD", StringComparison.Ordinal);
+                int farHit = recv.Text.LastIndexOf("SCROLLWORD", StringComparison.Ordinal);
+                CheckText("搜索涂到当前命中", topHit >= 0 && form.RecvBackColorAtForTest(topHit, 10) == Theme.SearchHighlight.ToArgb() ? "yes" : "no", "yes");
+                CheckText("远处命中暂不涂色", farHit > topHit && form.RecvBackColorAtForTest(farHit, 10) != Theme.SearchHighlight.ToArgb() ? "yes" : "no", "yes");
+                form.ScrollRecvLinesForTest(2000);
+                Application.DoEvents();
+                CheckText("滚动后补涂命中", form.RecvBackColorAtForTest(farHit, 10) == Theme.SearchHighlight.ToArgb() ? "yes" : "no", "yes");
+                CheckText("滚出视口恢复底色", form.RecvBackColorAtForTest(topHit, 10) != Theme.SearchHighlight.ToArgb() ? "yes" : "no", "yes");
+                form.ClearSearchForTest();
+                form.ScrollRecvLinesForTest(50);
+                Application.DoEvents();
+                CheckText("清除后滚动不重涂", form.RecvBackColorAtForTest(farHit, 10) != Theme.SearchHighlight.ToArgb() ? "yes" : "no", "yes");
+                form.ClearSearchForTest();
+                form.ClearReceiveForTest();
+                form.HideToastForTest();
             }
             if (send is not null && recv is not null)
             {

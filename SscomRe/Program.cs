@@ -27,6 +27,11 @@ static class Program
             Environment.Exit(LogBenchmark.Run(args));
             return;
         }
+        if (args.Contains("--bench-mark"))
+        {
+            Environment.Exit(MarkBenchmark.Run(args));
+            return;
+        }
         if (args.Contains("--mt-parse") || args.Contains("--mt-ui"))
         {
             Environment.Exit(MainTraceHarness.Run(args));

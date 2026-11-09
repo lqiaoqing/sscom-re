@@ -7,6 +7,12 @@ namespace SscomRe;
 internal sealed class ThemeRichTextBox : RichTextBox
 {
     private const int EM_SETUNDOLIMIT = 0x400 + 82;   // WM_USER + 82
+    private const int WM_VSCROLL = 0x0115;
+    private const int WM_MOUSEWHEEL = 0x020A;
+    private const int WM_KEYUP = 0x0101;
+
+    /// <summary>用户滚动视口（滚轮/滚动条/翻页键）后触发，供标记层增量补涂。</summary>
+    internal event EventHandler? ViewChanged;
 
     public ThemeRichTextBox()
     {
@@ -25,6 +31,23 @@ internal sealed class ThemeRichTextBox : RichTextBox
         Theme.TryDarkNative(Handle);
         // 接收仍会追加。撤销只留有限步，供显示栏里的删除、粘贴和手工修改使用。
         SendMessage(Handle, EM_SETUNDOLIMIT, (IntPtr)40, IntPtr.Zero);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        switch (m.Msg)
+        {
+            case WM_VSCROLL:
+            case WM_MOUSEWHEEL:
+                ViewChanged?.Invoke(this, EventArgs.Empty);
+                break;
+            case WM_KEYUP:
+                int key = (int)m.WParam;
+                if (key is >= 0x21 and <= 0x28)   // PgUp/PgDn/End/Home/方向键
+                    ViewChanged?.Invoke(this, EventArgs.Empty);
+                break;
+        }
     }
 
     [DllImport("user32.dll")]

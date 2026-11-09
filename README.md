@@ -2,9 +2,9 @@
 
 按逆向整理出的行为规格，用 **C# WinForms / .NET Framework 4.8** 重写 `sscom5.13.1.exe`（Delphi/VCL 串口网络调试工具）的日常收发功能。
 
-- 当前版本：**v1.8.1**（版本号未再升）。2026-11-06 又加了查找历史、双击高亮、颜色标记、显示栏撤销，以及 Trace 滑条和时间线条数。版本记录见 [CHANGELOG.md](CHANGELOG.md)
+- 当前版本：**v1.8.2**（2026-11-09 归档）。含查找历史、双击高亮、颜色标记、显示栏撤销、Trace 滑条和时间线条数，以及搜索/标记视口限域上色 + 命中缓存的性能优化。版本记录见 [CHANGELOG.md](CHANGELOG.md)
 - 行为唯一依据：[sscom5.13.1-rewrite-spec.md](sscom5.13.1-rewrite-spec.md)
-- 当前状态：M1–M9 全部实现；Phase 1–3 与 UI-1 至 UI-20 已落地。日志查找可计数、跳转，并按规则匹配。Ctrl+F 放入选中文字，Enter 高亮命中；双击只标当前屏幕附近，单击或 Esc 取消。搜索框右侧箭头拉出最近 15 条，写入 `N1103`。右键颜色标记留到「清除标记」，该命令也去掉双击高亮。显示栏 Ctrl+Z / Ctrl+Y。Trace 滑条可拖，时间线数字是列表里还在的条数，最多 300。`--selftest` 548/548 通过
+- 当前状态：M1–M9 全部实现；Phase 1–3 与 UI-1 至 UI-21 已落地。日志查找可计数、跳转，并按规则匹配。Ctrl+F 放入选中文字，Enter 高亮命中；双击只标当前屏幕附近，单击或 Esc 取消。搜索框右侧箭头拉出最近 15 条，写入 `N1103`。右键颜色标记留到「清除标记」，该命令也去掉双击高亮。显示栏 Ctrl+Z / Ctrl+Y。搜索高亮和颜色标记只涂视口附近，滚动时增量补涂，长日志下不再卡顿。Trace 滑条可拖，时间线数字是列表里还在的条数，最多 300。`--selftest` 553/553 通过
 - 目标系统：Windows 10/11（自带 .NET Framework 4.8）
 - 原版程序、解包镜像和反编译源码**不在本仓库中**，详见 [_analysis/README.md](_analysis/README.md)
 
@@ -115,9 +115,9 @@ dotnet build -c Release
 输出固定为：
 
 ```
-SscomRe/bin/net48/sscomRe_v1.8.1.exe
-SscomRe/bin/net48/sscomRe_v1.8.1.exe.config
-SscomRe/bin/net48/sscomRe_v1.8.1.pdb
+SscomRe/bin/net48/sscomRe_v1.8.2.exe
+SscomRe/bin/net48/sscomRe_v1.8.2.exe.config
+SscomRe/bin/net48/sscomRe_v1.8.2.pdb
 ```
 
 可执行文件名由 csproj 的 `AssemblyName` 指向 `sscomRe_v$(Version)`；图标为 `SscomRe/Assets/sscomRe.ico`，同时嵌入 exe 和窗口标题栏。
@@ -126,11 +126,11 @@ SscomRe/bin/net48/sscomRe_v1.8.1.pdb
 
 ## 运行
 
-双击 `sscomRe_v1.8.1.exe`，或在命令行中：
+双击 `sscomRe_v1.8.2.exe`，或在命令行中：
 
 ```bash
 cd SscomRe/bin/net48
-./sscomRe_v1.8.1.exe
+./sscomRe_v1.8.2.exe
 ```
 
 注意：`sscom51.ini` 按**当前工作目录**读写。从仓库根启动会读写根目录的 ini；从 `bin/net48` 启动会读写该目录的 ini。从资源管理器双击时当前目录就是 exe 目录，与原版行为一致。
@@ -139,10 +139,10 @@ cd SscomRe/bin/net48
 
 ```bash
 cd SscomRe/bin/net48
-./sscomRe_v1.8.1.exe --selftest
+./sscomRe_v1.8.2.exe --selftest
 ```
 
-- 当前结果：`SELFTEST pass=548 fail=0`（2026-11-06）
+- 当前结果：`SELFTEST pass=553 fail=0`（2026-11-09）
 - 覆盖组包/转义、7 种校验、接收显示与截断、多条发送状态机、ini 往返、终端按键、窗口几何、主窗体布局、设置浮层开关、搜索 toast、发送区收起/展开、自动滚动开关、日志头端口下拉、日志高亮规则、命令面板搜索、GNSS、VS2310 软换行重组/快照/上报阶段、存点 `time` 与报文 `t` 精确匹配、同步乱序/不匹配、成功率与上报间隔、最近定位/异常参考定位、TPMS/门磁、唤醒计划/Modem/BLE、时间线关键/诊断、会话摘要与三个弹层、主日志面板打开/暂停/绘制/关闭、Trace 收纳后隐藏与恢复。日志查找的计数和规则没有单独用例
 - 若 `sscom51.ini` 勾了「启动时立即打开串口」且该口打不开，自检会停在「打开串口」对话框上。点掉对话框后会继续，结束时按字节恢复 ini
 - 自检会临时创建主窗体并触发自动保存；开始前会备份现有 `sscom51.ini`，结束后原样恢复（没有则删除）
@@ -156,22 +156,23 @@ VS2310 面板的解析器可离线回放 `sscomRe` 的 HTML 日志，便于按�
 
 ```bash
 # 打印快照/事件/上报统计
-./sscomRe_v1.8.1.exe --mt-parse ReceivedHtml-COM38-....html
+./sscomRe_v1.8.2.exe --mt-parse ReceivedHtml-COM38-....html
 
 # 用完整日志渲染面板截图（可选 --light 浅色、--compact 紧凑、--diag 诊断、--cat 类别菜单）
-./sscomRe_v1.8.1.exe --mt-ui ReceivedHtml-COM38-....html main-trace.png
+./sscomRe_v1.8.2.exe --mt-ui ReceivedHtml-COM38-....html main-trace.png
 
 # 渲染会话摘要 / 链路与电源 / 外设明细弹层
-./sscomRe_v1.8.1.exe --mt-ui ReceivedHtml-COM38-....html summary.png --popup summary
+./sscomRe_v1.8.2.exe --mt-ui ReceivedHtml-COM38-....html summary.png --popup summary
 ```
 
 ## 日志压测
 
 ```bash
 cd SscomRe/bin/net48
-./sscomRe_v1.8.1.exe --bench-log 2 30       # 2 MiB，30 KiB/块，文本显示
-./sscomRe_v1.8.1.exe --bench-log 1 30 --hex # HEX 显示
-./sscomRe_v1.8.1.exe --bench-log 1 30 --shot bench.png  # 额外保存一张分色日志截图
+./sscomRe_v1.8.2.exe --bench-log 2 30       # 2 MiB，30 KiB/块，文本显示
+./sscomRe_v1.8.2.exe --bench-log 1 30 --hex # HEX 显示
+./sscomRe_v1.8.2.exe --bench-log 1 30 --shot bench.png  # 额外保存一张分色日志截图
+./sscomRe_v1.8.2.exe --bench-mark 1000000   # 搜索/标记/滚动维护耗时（默认 1M 字符）
 ```
 
 压测走真实窗体的 `HandleIncoming → DrainDisplay → RTF 插入` 路径，统计每块的平均/最大界面耗时；默认目标为 30 KiB/块，对应 1 MiB/s 接收：
@@ -179,13 +180,14 @@ cd SscomRe/bin/net48
 - 文本 2 MiB：avg 15.8ms、max 76.7ms（max 为截断整屏重画），吞吐约 1.8 MiB/s。
 - HEX 1 MiB：avg 52ms、max 465ms。HEX 文本量约为原始数据 3 倍，1 MiB/s 下可能掉帧；原始接收缓冲、计数和保存数据不受影响。
 - `--bench-log` 会备份/恢复 `sscom51.ini`；默认在屏幕外运行，屏幕上的绘制开销会另加约 10–15ms。
+- `--bench-mark` 同样备份/恢复 ini、屏幕外运行：1M 字符下搜索约 100ms、Enter 跳转平均 40ms、标记全部约 55ms、清除标记约 28ms、截断回放附加约 20–45ms（优化前分别为 2200ms / 2200ms / 1200–2100ms / 1300–2700ms / 1400–2700ms）。
 
 ## 发布
 
 目标机只需 Windows 10/11 自带的 .NET Framework 4.8：
 
 1. `dotnet build -c Release`
-2. 拷贝 `sscomRe_v1.8.1.exe` 和 `sscomRe_v1.8.1.exe.config` 到目标目录
+2. 拷贝 `sscomRe_v1.8.2.exe` 和 `sscomRe_v1.8.2.exe.config` 到目标目录
 3. 在该目录运行（ini 与保存/接收文件都写在运行目录）
 
 不需要安装 .NET 运行时，也不提供单文件发布。
@@ -200,7 +202,7 @@ REWRITE-PLAN.md               里程碑与实现状态
 _analysis/                    逆向分析脚本、DFM/Ghidra 产物（不含原程序）
 SscomRe/                      工程源码（.NET Framework 4.8 WinForms）
   Assets/sscomRe.ico          程序/exe 多尺寸图标
-  Program.cs                  入口；--selftest / --bench-log / --mt-parse / --mt-ui；全局异常写 crash.log
+  Program.cs                  入口；--selftest / --bench-log / --bench-mark / --mt-parse / --mt-ui；全局异常写 crash.log
   MainForm.cs                 主窗体、菜单、收发编排、ini 读写
   MainForm.Phase2.cs          三栏工作区、连接栏、日志头、发送区和设置浮层布局
   MainForm.Log.cs             RTF 分色追加、搜索/暂停/复制、速率与缓冲
@@ -214,6 +216,7 @@ SscomRe/                      工程源码（.NET Framework 4.8 WinForms）
   ThemeSwitch.cs              开关式复选框（循环发送）
   MainForm.Motion.cs          toast
   LogBenchmark.cs             --bench-log 高吞吐压测和截图
+  MarkBenchmark.cs            --bench-mark 搜索/标记/滚动维护耗时压测
   Toast.cs                    非模态短提示控件
   LogFormatter.cs             日志文本 → 着色片段（纯逻辑）
   Theme.cs                    主题 token、DWM、菜单/状态栏渲染、exe 图标
@@ -264,7 +267,7 @@ SscomRe/                      工程源码（.NET Framework 4.8 WinForms）
 
 ## 故障排查
 
-- **编译报 `MSB3027` / 文件被锁定**：`sscomRe_v1.8.1.exe` 正在运行，关闭窗口后重编，不要用 `-o` 换输出目录
+- **编译报 `MSB3027` / 文件被锁定**：`sscomRe_v1.8.2.exe` 正在运行，关闭窗口后重编，不要用 `-o` 换输出目录
 - **启动即闪退**：查看 exe 同目录的 `crash.log`
 - **端口下拉只有 TCPClient**：本机没有枚举到串口；按规格自动切到 TCP 客户端，插好设备后点「通讯端口 → 刷新串口列表」
 - **保存参数失败**：确认 exe 所在目录（或当前工作目录）可写，检查 `sscom51.ini`

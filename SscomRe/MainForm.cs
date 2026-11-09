@@ -367,7 +367,7 @@ public sealed partial class MainForm : Form
         get
         {
             Version? version = typeof(MainForm).Assembly.GetName().Version;
-            return version is null ? "1.8.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+            return version is null ? "1.8.2" : $"{version.Major}.{version.Minor}.{version.Build}";
         }
     }
 
@@ -2209,7 +2209,15 @@ public sealed partial class MainForm : Form
         CancelRenderLog();                    // 终止未完成的整屏重画并恢复重绘
         DiscardUnpainted();                   // 停止显示期间积压的内容一并丢掉
         ClearSearchHighlight();
-        _recvBox.Clear();
+        _styleMarks.Clear();
+        _styleOps.Clear();
+        _styleRanges.Clear();
+        _styleRangesDirty = false;
+        _stylePaintStart = -1;
+        _stylePaintEnd = -1;
+        _programmaticTextChanges++;
+        try { _recvBox.Clear(); }
+        finally { _programmaticTextChanges--; }
         _receive.Clear();                     // 三个累积串与半字节状态一并清空
         Interlocked.Exchange(ref _sentCount, 0);   // 规格：清除窗口把两个计数清 0
         Interlocked.Exchange(ref _recvCount, 0);

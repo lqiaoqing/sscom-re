@@ -707,6 +707,9 @@ public sealed partial class MainForm
             Tag = "log",
         };
         _recvBox.ContextMenuStrip = BuildLogContextMenu();
+        _recvBox.TextChanged += OnRecvTextChanged;
+        if (_recvBox is ThemeRichTextBox themedRecv)
+            themedRecv.ViewChanged += (_, _) => ScheduleMarkMaintenance();
         _recvBox.MouseDown += (_, e) =>
         {
             // 没有双击高亮时，单击不能做任何扫描。有高亮时也只清那一小段。
