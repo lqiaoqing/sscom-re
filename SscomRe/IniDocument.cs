@@ -106,6 +106,7 @@ public static class IniDocument
         Setting(sb, "HTML日志含发送回显", 1101, Bit(snap.RecvHtmlIncludeTx));
         Setting(sb, "HTML日志设置版本", 1102,
             snap.RecvHtmlSettingsVersion.ToString(CultureInfo.InvariantCulture));
+        Setting(sb, "搜索历史(最多15条)", 1103, NormalizeSearchHistory(snap.SearchHistory));
         sb.Append(";end\r\n");
         return sb.ToString();
     }
@@ -320,6 +321,7 @@ public static class IniDocument
             case 1099: snap.RecvHtmlLight = IsOn(value); break;
             case 1101: snap.RecvHtmlIncludeTx = IsOn(value); break;
             case 1102: snap.RecvHtmlSettingsVersion = Math.Max(0, ParseInt(value, 0)); break;
+            case 1103: snap.SearchHistory = NormalizeSearchHistory(value); break;
         }
     }
 
@@ -335,6 +337,22 @@ public static class IniDocument
 
     private static int ParseInt(string value, int fallback) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n : fallback;
+
+    /// <summary>去掉空行，每条最多 500 字，只留前 15 条。</summary>
+    private static string NormalizeSearchHistory(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        var items = new List<string>();
+        foreach (string raw in value.Split('\n'))
+        {
+            string item = raw.Trim('\r');
+            if (item.Length == 0) continue;
+            if (item.Length > 500) item = item.Substring(0, 500);
+            items.Add(item);
+            if (items.Count == 15) break;
+        }
+        return string.Join("\n", items);
+    }
 
     private static string Esc(string s) =>
         s.Replace("\u0002", "0x02").Replace("\u0003", "0x03").Replace("\u0004", "0x04")
@@ -426,5 +444,7 @@ public sealed class IniSnapshot
     public bool RecvHtmlIncludeTx { get; set; } = true;
     /// <summary>N1102：持续 HTML 记录设置版本；缺省 0 表示旧配置（10MB 默认）。</summary>
     public int RecvHtmlSettingsVersion { get; set; }
+    /// <summary>N1103：搜索历史，一行一条，最多 15 条，最新在前。重写版新增键。</summary>
+    public string SearchHistory { get; set; } = "";
     public string Language { get; set; } = "C";
 }

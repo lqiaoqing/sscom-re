@@ -674,6 +674,19 @@ public sealed partial class MainForm
         _searchHistory.Insert(0, query);
         if (_searchHistory.Count > MaxSearchHistory)
             _searchHistory.RemoveRange(MaxSearchHistory, _searchHistory.Count - MaxSearchHistory);
+        if (!_loading) ScheduleAutoSave();
+    }
+
+    private void LoadSearchHistory(string packed)
+    {
+        _searchHistory.Clear();
+        if (string.IsNullOrEmpty(packed)) return;
+        foreach (string line in packed.Split('\n'))
+        {
+            if (line.Length == 0) continue;
+            _searchHistory.Add(line);
+            if (_searchHistory.Count >= MaxSearchHistory) break;
+        }
     }
 
     private void UseSearchHistory(string query)
@@ -1024,7 +1037,7 @@ public sealed partial class MainForm
     /// <summary>单击和取消搜索都不能抹掉颜色标记，只有「清除标记」才恢复原来的底色。</summary>
     private void RepaintStyleMarks()
     {
-        if (_styleMarks.Count == 0 || _recvBox is null) return;
+        if (_suspendStyleRepaint || _styleMarks.Count == 0 || _recvBox is null) return;
         int length = _recvBox.TextLength;
         foreach ((int at, int span, int _, int applied) in _styleMarks)
         {
@@ -1037,8 +1050,11 @@ public sealed partial class MainForm
     private void ClearStyleMarks()
     {
         if (_recvBox is null) return;
-        bool hadSearch = _searchMarks.Count > 0 && _searchBox is { TextLength: > 0 };
-        if (hadSearch) ClearSearchHighlight();
+        _smartHighlight = false;
+        _smartQuery = "";
+        _reapplySmartQuery = "";
+        _suspendStyleRepaint = true;
+        ClearSearchHighlight();
         bool redraw = _recvBox.IsHandleCreated;
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
@@ -1047,24 +1063,68 @@ public sealed partial class MainForm
         try
         {
             int textLength = _recvBox.TextLength;
-            for (int i = _styleMarks.Count - 1; i >= 0; i--)
+            var ranges = new List<(int Index, int Length, int Previous, int Applied)>(_styleMarks);
+            CollectStyleRangesFromOps(ranges);
+            foreach ((int at, int span, int previous, int applied) in ranges)
             {
-                (int at, int span, int previous, int _) = _styleMarks[i];
                 if (at < 0 || span <= 0 || at + span > textLength) continue;
                 _recvBox.Select(at, span);
-                _recvBox.SelectionBackColor = Color.FromArgb(previous);
+                Color restore = Color.FromArgb(previous);
+                if (restore.A == 0 || restore.ToArgb() == applied || IsMarkColor(restore))
+                    restore = _recvBox.BackColor;
+                _recvBox.SelectionBackColor = restore;
             }
             _styleMarks.Clear();
             _styleOps.Clear();
+            _searchMarks.Clear();
+            _searchStart = -1;
+            _searchLength = 0;
             int start = Math.Min(saveStart, textLength);
             int keep = Math.Min(saveLength, Math.Max(0, textLength - start));
             _recvBox.Select(start, keep);
         }
         finally
         {
-            if (redraw) ShowRecvAgain(scroll);
+            _suspendStyleRepaint = false;
+            if (redraw) ShowRecvAgain(scroll, immediate: true);
         }
-        if (hadSearch) SearchNext(true, advance: false);
+    }
+
+    private bool _suspendStyleRepaint;
+
+    private void CollectStyleRangesFromOps(List<(int Index, int Length, int Previous, int Applied)> ranges)
+    {
+        if (_recvBox is null || _styleOps.Count == 0) return;
+        string text = _recvBox.Text;
+        int back = _recvBox.BackColor.ToArgb();
+        foreach ((string needle, bool all, int index, int length, int style) in _styleOps)
+        {
+            int applied = StyleMarkColor(style).ToArgb();
+            if (!all)
+            {
+                if (index >= 0 && length > 0 && index + length <= text.Length)
+                    ranges.Add((index, length, back, applied));
+                continue;
+            }
+            if (needle.Length == 0) continue;
+            int from = 0;
+            while (from <= text.Length - needle.Length && ranges.Count < MaxSearchMarks)
+            {
+                int found = text.IndexOf(needle, from, StringComparison.OrdinalIgnoreCase);
+                if (found < 0) break;
+                ranges.Add((found, needle.Length, back, applied));
+                from = found + Math.Max(1, needle.Length);
+            }
+        }
+    }
+
+    private static bool IsMarkColor(Color color)
+    {
+        int argb = color.ToArgb();
+        if (argb == Theme.SearchHighlight.ToArgb()) return true;
+        for (int style = 0; style < 5; style++)
+            if (argb == StyleMarkColor(style).ToArgb()) return true;
+        return false;
     }
 
     private ContextMenuStrip BuildLogContextMenu()
@@ -1123,7 +1183,8 @@ public sealed partial class MainForm
             redo.Enabled = _recvBox.CanRedo;
             markAll.Enabled = selected;
             markOne.Enabled = selected;
-            clearMarks.Enabled = _styleMarks.Count > 0;
+            clearMarks.Enabled = _styleMarks.Count > 0 || _styleOps.Count > 0
+                || _searchMarks.Count > 0 || _smartHighlight;
             FillStyleMenu(markAll, true);
             FillStyleMenu(markOne, false);
         };

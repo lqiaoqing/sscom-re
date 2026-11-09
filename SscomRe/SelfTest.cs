@@ -487,6 +487,7 @@ internal static class SelfTest
             snap.MultiPageCount = 2;
             snap.AutoScroll = false;
             snap.HighlightRulesJson = "{\"v\":1}";
+            snap.SearchHistory = "HIST-B\nHIST-A";
             snap.RecvHtmlDir = @"D:\logs";
             snap.RecvHtmlSplitMb = 25;
             snap.RecvHtmlLight = false;
@@ -519,6 +520,14 @@ internal static class SelfTest
                 t1.Contains("\r\nN1102=,2\r\n") ? "yes" : "no", "yes");
 
             var loaded = IniDocument.Load(t1);
+            CheckText("ini 搜索历史往返", loaded.SearchHistory, "HIST-B\nHIST-A");
+            var tooMany = new IniSnapshot
+            {
+                SearchHistory = string.Join("\n", Enumerable.Range(0, 20).Select(i => "Q" + i.ToString())),
+            };
+            string capped = IniDocument.Load(IniDocument.Save(tooMany)).SearchHistory;
+            CheckText("ini 搜索历史最多15", capped.Split('\n').Length.ToString(), "15");
+            CheckText("ini 搜索历史保留前15条", capped.StartsWith("Q0\n") && capped.EndsWith("Q14") && !capped.Contains("Q15") ? "yes" : "no", "yes");
             string t2 = IniDocument.Save(loaded);
             if (t1 == t2)
             {
@@ -1446,7 +1455,16 @@ internal static class SelfTest
                 int keptOther = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
                 CheckText("单击不取消颜色标记", kept == form.StyleColorForTest(1)
                     && keptOther == form.StyleColorForTest(0) ? "yes" : "no", "yes");
+                form.ApplyStyleMarkForTest(true, 0);
+                form.ApplyStyleMarkForTest(true, 0);
                 form.ClearStyleMarksForTest();
+                int clearedTwice = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("重复标记后仍能清除", clearedTwice == original ? "yes" : "no", "yes");
+                recv.Select(first, 8);
+                form.HighlightDoubleClickForTest();
+                form.ClearStyleMarksForTest();
+                int clearedClick = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
+                CheckText("清除标记去掉双击高亮", clearedClick == original ? "yes" : "no", "yes");
                 int cleared = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
                 CheckText("清除标记后恢复", cleared == original && form.StyleMarkCountForTest == 0 ? "yes" : "no", "yes");
             }

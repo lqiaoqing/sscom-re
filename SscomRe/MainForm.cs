@@ -3876,6 +3876,7 @@ public sealed partial class MainForm : Form
             AddCrLf = _newLineBox.Checked,
             AutoScroll = _autoScrollBox.Checked,
             HighlightRulesJson = LogHighlightRuleStore.ToJson(_highlightRules),
+            SearchHistory = string.Join("\n", _searchHistory),
             RecvHtmlDir = _recvHtmlDirBox.Text,
             RecvHtmlSplitMb = HtmlSplitMb(),
             RecvHtmlLight = _recvHtmlPaletteCombo.SelectedIndex == 0,
@@ -3973,6 +3974,7 @@ public sealed partial class MainForm : Form
             _highlightRules.Clear();
             _highlightRules.AddRange(rules);
             _logHighlighter.SetRules(_highlightRules);
+            LoadSearchHistory(snap.SearchHistory);
 
             _sendFileDelay = snap.SendFileDelayMs;
             foreach (var it in _sendFileItems)
