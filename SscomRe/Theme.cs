@@ -146,11 +146,14 @@ internal static class Theme
 
     public static Color Hex(string value) => ColorTranslator.FromHtml(value);
 
+    private static string? _monoFontName;
+
     public static Font MonoFont(float size = 10F)
     {
-        string name = FontExists("Cascadia Mono") ? "Cascadia Mono"
+        // 字体名解析要枚举全量 installed fonts，只查一次；Font 实例仍每次新建（别共享，见 HANDOFF §6）。
+        string name = _monoFontName ??= (FontExists("Cascadia Mono") ? "Cascadia Mono"
             : FontExists("Consolas") ? "Consolas"
-            : FontFamily.GenericMonospace.Name;
+            : FontFamily.GenericMonospace.Name);
         return new Font(name, size, FontStyle.Regular, GraphicsUnit.Point);
     }
 

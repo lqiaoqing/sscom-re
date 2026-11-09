@@ -137,17 +137,11 @@ internal sealed class MainTraceWindow : Form
     internal void ShowUpForTest() => SetMessageTab(MessageTab.Up);
     internal void CycleLimitForTest() => CycleLimit();
     internal void ShowDiagnosticForTest() => SetTimelineView(true);
-    internal void ShowKeyForTest() => SetTimelineView(false);
     internal void SetCompactForTest(bool compact) => SetCompact(compact);
     internal void ToggleCategoryMenuForTest()
     {
         _categoryMenuOpen = !_categoryMenuOpen;
         Invalidate(true);
-    }
-    internal void SetTimelineCategoryForTest(string category)
-    {
-        if (Enum.TryParse(category, true, out TimelineCategory parsed))
-            SetTimelineCategory(parsed);
     }
     internal string MessageStateForTest =>
         _messageTab + "|" + _messageLimit + "|" + _view.Reports.Count + "|" + _view.Downlinks.Count + "|" + _view.Timeline.Count;

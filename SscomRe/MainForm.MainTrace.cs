@@ -110,12 +110,6 @@ public sealed partial class MainForm
     internal void MainTraceShowDiagnosticForTest() => _mainTraceWindow?.ShowDiagnosticForTest();
     internal void MainTraceToggleCategoryMenuForTest() => _mainTraceWindow?.ToggleCategoryMenuForTest();
 
-    internal void FeedMainTraceForTest(byte[] data)
-    {
-        _mainTrace.Push(data);
-        _mainTraceWindow?.RefreshForTest();
-    }
-
     internal void FeedIncomingForTest(byte[] data)
     {
         _mainTraceEnabled = true;

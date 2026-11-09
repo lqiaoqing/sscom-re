@@ -1677,6 +1677,12 @@ public sealed partial class MainForm
         _displayPaused = false;
         SyncDisplayPauseButton();
         _displayTimer.Stop();
+        // 压测要可复现：不受本机 ini 的缓冲上限/时间戳/落文件/HTML 记录影响，也不收真实串口的数据。
+        SetDisplayLimitForTest(1_000_000);
+        if (_timestampBox.Checked) _timestampBox.Checked = false;
+        if (_recvToFileBox.Checked) _recvToFileBox.Checked = false;
+        if (_recvHtmlBox.Checked) _recvHtmlBox.Checked = false;
+        if (_port.IsOpen) _port.Close();
         ClearReceive();
         HideToast();
         _autoScrollBox.Checked = true;

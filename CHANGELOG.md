@@ -1,5 +1,28 @@
 # 版本记录
 
+## 当前工作区 — 2026-11-09（v1.8.2 之后）
+
+版本号仍是 **v1.8.2**。全项目审查后的快赢包与压测治理。自检 `pass=559 fail=0`（三连过），Release 0 警告，冒烟通过。
+
+### 性能快赢
+
+- `Theme.MonoFont` 缓存解析出的字体名，不再每次调用枚举两遍全量 installed fonts（Font 实例仍每次新建）。冷启动/首次建页省百 ms 级。
+- 多条面板句柄预热批量自适应：单拍 <6ms 翻倍（上限 96），>14ms 减半（下限 12），启动后尽早还清欠账又不引入抖动。
+- 循环发送每拍只重绘上一活跃行和当前行，不再无条件 Invalidate 全部 297 个按钮。
+- StatusTick 状态栏底色与 S/R 计数文字变化才写。
+- 关窗补停 `_statusTimer`/`_displayTimer`/`_prewarmTimer`。
+- 删除零引用死代码：`MakeLine`/`MakeTopLine`/`MakeGroup`、`FeedMainTraceForTest`、`ShowKeyForTest`/`SetTimelineCategoryForTest`（grep 证实；`RefreshMainTraceForTest` 有自检引用，保留）。
+
+### 压测治理
+
+- `--bench-log`/`--bench-mark` 的 PrepareLogBenchmark 现在隔离本机 ini：缓冲上限固定 1M、关时间戳/接收落文件/HTML 记录、关掉已开串口。此前压测会加载用户 ini（2M 上限、N1063 自动开口），数字不可复现。
+- 新增活接收截断自检 6 项（保留窗口、长度、头尾内容、本段不重复、截断后搜索可用）。
+
+### 截断原地删实验（已回退）
+
+- 假设「截断时原地删头部前缀比清空+重插保留段便宜」：实现并实测后**不成立**。1M 上限/留 100K 的比例下要删 ~900K 字符，EM_REPLACESEL 删除+撤销拷贝比 Clear+重插 100K 更贵（avg 24ms vs 17ms）；清空撤销缓冲后也只是持平（16–17ms），且会改变撤销语义。机制已整体回退，截断仍走分块整屏重画。
+- 实验查明一个底层事实（已记入 HANDOFF §6）：RichTextBox 的 `.Text` 换行是 `\n`（1 字符），EM_GETTEXTRANGE 返回内部 `\r`（1 字符），原始数据是 `\r\n`（2 字符）；三者位置空间一致（换行都算 1），但字符串内容/长度不同，跨表示比较必须先归一。
+
 ## v1.8.2 — 2026-11-09
 
 版本号：v1.8.2，输出 `sscomRe_v1.8.2.exe`。归档 2026-11-03 以来的工作区改动：Trace 完整/紧凑与收纳、日志查找计数与规则、查找历史与颜色标记、显示栏撤销、Trace 滑条与时间线条数（UI-16–UI-20），以及搜索/标记视口限域上色性能优化（UI-21）。自检 `pass=553 fail=0`（多次连过），Release 0 警告，冒烟通过。

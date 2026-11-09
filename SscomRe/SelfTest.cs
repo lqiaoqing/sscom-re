@@ -1380,6 +1380,37 @@ internal static class SelfTest
             form.HideToastForTest();
             if (recv is not null)
             {
+                // 活接收截断：保留窗口内容正确、本段不重复、截断后搜索可用。
+                form.ClearReceiveForTest();
+                form.SetDisplayLimitForTest(64);
+                try
+                {
+                    form.SimulateIncomingForTest(Encoding.ASCII.GetBytes(new string('A', 150_000)));
+                    form.CompletePendingRenderLogForTest();
+                    Application.DoEvents();
+                    CheckText("截断保留窗口 100K", recv.TextLength == 100_000 ? "yes" : "no", "yes");
+                    form.SimulateIncomingForTest(Encoding.ASCII.GetBytes(new string('B', 30_000)));
+                    form.CompletePendingRenderLogForTest();
+                    Application.DoEvents();
+                    CheckText("截断后长度正确", recv.TextLength.ToString(), "100000");
+                    CheckText("截断头部是旧数据", recv.Text.StartsWith("A") ? "yes" : "no", "yes");
+                    CheckText("截断尾部是新数据", recv.Text.EndsWith("B") ? "yes" : "no", "yes");
+                    int bCount = 0;
+                    foreach (char c in recv.Text) if (c == 'B') bCount++;
+                    CheckText("截断段不重复", bCount.ToString(), "30000");
+                    form.SearchForTest("B");
+                    CheckText("截断后搜索可用", form.SearchMarkCountForTest > 0 ? "yes" : "no", "yes");
+                    form.ClearSearchForTest();
+                }
+                finally
+                {
+                    form.SetDisplayLimitForTest(1_000_000);
+                    form.ClearReceiveForTest();
+                    form.HideToastForTest();
+                }
+            }
+            if (recv is not null)
+            {
                 form.AppendLogForTest("alpha MARKWORD beta MARKWORD\r\n");
                 form.CompletePendingRenderLogForTest();
                 Application.DoEvents();

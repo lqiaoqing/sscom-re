@@ -2,7 +2,7 @@
 
 > 行为规格的唯一依据是 [`sscom5.13.1-rewrite-spec.md`](sscom5.13.1-rewrite-spec.md)；本文件只做工程索引、架构约定和已知取舍。
 > 当前版本 **v1.8.2**（2026-11-09 归档）。2026-11-09 把搜索/标记改为视口限域上色 + 命中缓存，消除秒级卡顿；一并归档 11-03/11-06 工作区的查找历史、颜色标记、显示栏撤销和 Trace 滑条等改动（UI-16–UI-21）。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
-> 当前状态（2026-11-09）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 搜索历史写入 `N1103`。`--selftest` **553/553** 通过。原程序、镜像和反编译源码未纳入版本库。
+> 当前状态（2026-11-09）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 搜索历史写入 `N1103`。`--selftest` **559/559** 通过。原程序、镜像和反编译源码未纳入版本库。
 
 ---
 
@@ -77,7 +77,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
   MainForm.MainTrace.cs 主日志菜单、数据入口门控、窗口生命周期
   MainTraceHarness.cs   --mt-parse / --mt-ui 离线回放与截图
   CommandPalette.cs     Ctrl+K 已保存命令面板
-  SelfTest.cs           --selftest 用例（当前 553 项）
+  SelfTest.cs           --selftest 用例（当前 559 项）
   LogBenchmark.cs       --bench-log 日志吞吐压测
   MarkBenchmark.cs      --bench-mark 搜索/标记/滚动维护耗时压测
 ```
@@ -112,7 +112,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 **验证口径：**
 
 - `dotnet build -c Release` → 0 警告 0 错误
-- `sscomRe_v1.8.2.exe --selftest` → `pass=553 fail=0`
+- `sscomRe_v1.8.2.exe --selftest` → `pass=559 fail=0`
 - 启动冒烟 ≥5 秒无 `crash.log`
 - 本次环境有 COM38/COM39，只做了接收、换口和侧栏伸缩冒烟；DTR/RTS、发送文件、定时发送与真实网口仍需在目标硬件复验
 
@@ -126,7 +126,7 @@ dotnet build -c Release
 # 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.2.exe（csproj 固定 OutputPath + AssemblyName）
 
 cd bin/net48
-./sscomRe_v1.8.2.exe --selftest          # 必须 pass=553 fail=0
+./sscomRe_v1.8.2.exe --selftest          # 必须 pass=559 fail=0
 ./sscomRe_v1.8.2.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
 ./sscomRe_v1.8.2.exe --bench-mark 1000000 # 可选：搜索/标记/滚动维护耗时，见 CHANGELOG 2026-11-09
 
@@ -197,7 +197,7 @@ taskkill //IM sscomRe_v1.8.2.exe //F
 - 设置浮层：入口在 composer 右侧；接收设置含时间戳/超时/接收文件，发送设置含帧尾位置/校验/CRC。浮层是窗体子控件（不是 Form），参与主题重绘；`ShowFlyout` 按锚点向上定位、`SizeFlyout` 每次按当前 DPI 更新行宽和高度；`FlyoutDismissFilter` 处理点外部，`ProcessCmdKey` 处理 Esc，`WM_ACTIVATEAPP` 处理切到其它应用。浮层内下拉框展开时不要关闭浮层。
 - 动效（`MainForm.Motion.cs`）：目前没有面板位移动画；侧栏、发送区、右抽屉都即时显隐，避免每帧重排富文本日志。画布变化时冻结日志重绘并只做一次布局；验证发送区收起/展开两条路径。
 - toast（`Toast.cs`）：非模态、2.2 秒自动消失，显示在日志底部居中；搜索无结果、清除接收区、复制纯数据使用；保存数据的成功/失败弹窗按规格保留模态，不要改成 toast。
-- 日志性能：`AppendFormatted` 一次构造 RTF 后 `SelectedRtf` 单次插入，批量追加时 `WM_SETREDRAW` 关闭重绘；`DrainDisplay` 不再每 30ms 刷整条状态栏。`--bench-log [MiB] [chunkKiB] [--hex] [--shot path]` 用真实窗体路径压测。2 MiB 文本 avg 15.8ms/30KiB、max 76.7ms（截断重画）；1 MiB HEX avg 52ms、max 465ms，HEX 高吞吐仍可能掉帧，但原始缓冲/计数不受影响。
+- 日志性能：`AppendFormatted` 一次构造 RTF 后 `SelectedRtf` 单次插入，批量追加时 `WM_SETREDRAW` 关闭重绘；`DrainDisplay` 不再每 30ms 刷整条状态栏。`--bench-log [MiB] [chunkKiB] [--hex] [--shot path]` 用真实窗体路径压测。2 MiB 文本 avg 15.8ms/30KiB、max 76.7ms（截断重画）；1 MiB HEX avg 52ms、max 465ms，HEX 高吞吐仍可能掉帧，但原始缓冲/计数不受影响。2026-11-09 快赢：`Theme.MonoFont` 静态缓存字体名（Font 实例仍每次新建）；句柄预热批量按单拍耗时自适应（12–96）；循环发送只 Invalidate 上一活跃行+当前行；StatusTick 底色/计数变化才写；关窗停 `_statusTimer`/`_displayTimer`/`_prewarmTimer`。压测准备阶段隔离本机 ini（见 §6）。
 - 日志头：`LogBarHeight = max(44, Theme.Scale(this,44))`；标题/副标题固定高度 + `RowFlowPanel` 垂直居中；搜索/暂停/清除/保存放在右侧 `RowFlowPanel`，搜索框宽度随 DPI 缩放。日志头的 TableLayoutPanel 必须有显式 Percent 行，否则默认 100px 会压住日志。
 - `WrapRowPanel`：宽度固定为父宽、按 `GetPreferredSize(width)` 自动增高、按视觉行垂直居中；`MarkRightGroup`/`AlignRightGroup` 用于右侧组；`StretchControl` 用于路径框填充。设置入口在右侧组；`RowFlowPanel` 的 `OnLayout` 按“视觉行”分别垂直居中，浮层内换行时不能把所有子控件拉回同一行。
 - 窗口最小尺寸基准 820×560，按 `Theme.Scale` 随 DPI 放大，并且不超过当前屏幕工作区。`UpdateMinimumHeight()` 用 `ComposerHeight`（发送区收起时只算设置行）保证日志/发送区/状态栏不被挤出；`ScheduleResponsiveRelayout()` 在缩放后延迟终排并更新侧栏宽度/composer 行高/日志头响应式。
@@ -303,6 +303,9 @@ taskkill //IM sscomRe_v1.8.2.exe //F
 | EM_SETCHARFORMAT 也触发 TextChanged → 涂色自己把命中缓存当「用户编辑」失效，缓存永远不命中、滚动后无命中可涂 | 涂色/取色消息包在 `_programmaticTextChanges` 计数里；计数为 0 的 TextChanged 才失效缓存 |
 | 读色测试钩子「读前先补涂」→ 把刚清掉的命中又从缓存涂回来，清除恢复类断言假失败 | 读色钩子必须纯读；用户看到的就是已涂状态，视口外本来就没颜色 |
 | 清搜索高亮只清涂色、留着命中缓存 → 改关键字/清空后一滚动，维护按旧命中又涂回去 | `ClearSearchHighlight` 同时 `InvalidateSearchHits`；自检含「清除后滚动不重涂」 |
+| RichTextBox 三种换行表示：`.Text` 是 `\n`、EM_GETTEXTRANGE 返回内部 `\r`、原始数据 `\r\n`；位置空间一致（换行都算 1 字符）但字符串长度/内容不同 | 跨表示比较先归一（`\r\n`→`\n`、丢孤立 CR、NUL→`\0`）；别拿原始快照的长度去 .Text/GETTEXTRANGE 里截取 |
+| 截断想改原地删头部前缀省掉整屏重画 → 1M 上限/留 100K 时要删 ~900K，EM_REPLACESEL 删除+撤销拷贝比 Clear+重插 100K 更贵；清空撤销缓冲也只是持平且改撤销语义 | 2026-11-09 实测后整体回退，截断仍走分块整屏重画；再提此案先看 CHANGELOG 当日实验数据 |
+| 压测加载本机 ini（缓冲上限 2M、N1063 自动开口、时间戳/落文件）→ 数字不可复现，真实串口数据还会混进来 | PrepareLogBenchmark 固定 1M 上限、关时间戳/落文件/HTML 记录、关已开串口 |
 | RichEdit 消息号写成 `0x0040+n`（64+n）→ EM_EXSETSEL 等四个消息全返回 0、选区不动、颜色不生效 | WM_USER 是 `0x0400`（1024）；原生消息不生效时先查消息号和返回值，再查结构体 cbSize/CharSet |
 
 ---

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.IO.Ports;
 using System.Net;
@@ -123,6 +124,8 @@ public sealed partial class MainForm : Form
 
     // —— M4：定时发送 / 发送文件 / 状态栏联动 ——
     private readonly System.Windows.Forms.Timer _statusTimer = new() { Interval = 100 };
+    private int _prewarmBatch = 12;
+    private int _loopActiveRow = -1;
     private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 30 };
     private readonly System.Windows.Forms.Timer _prewarmTimer = new() { Interval = 20 };
     private readonly System.Windows.Forms.Timer _autoSaveTimer = new() { Interval = 400 };
@@ -716,29 +719,6 @@ public sealed partial class MainForm : Form
     };
 
     /// <summary>单行，不换行。控件保持自身宽度，避免把「加时间戳」拆成两行。</summary>
-    private FlowLayoutPanel MakeLine() => new RowFlowPanel
-    {
-        Dock = DockStyle.Fill,
-        WrapContents = false,
-        AutoSize = false,
-        FlowDirection = FlowDirection.LeftToRight,
-        Margin = new Padding(0),
-        Padding = new Padding(2, 1, 2, 0),
-        BackColor = Theme.Canvas,
-    };
-
-    /// <summary>可换行的一行：宽度不够时自动折到下一行，高度随内容增长。</summary>
-    private FlowLayoutPanel MakeTopLine() => new()
-    {
-        Dock = DockStyle.Fill,
-        WrapContents = false,
-        AutoSize = false,
-        FlowDirection = FlowDirection.LeftToRight,
-        Margin = new Padding(0),
-        Padding = new Padding(2, 1, 2, 0),
-        BackColor = Theme.Canvas,
-    };
-
     private WrapRowPanel MakeWrapLine() => new WrapRowPanel
     {
         Dock = DockStyle.Top,
@@ -949,28 +929,6 @@ public sealed partial class MainForm : Form
         };
         if (onClick != null) button.Click += (_, _) => onClick();
         return button;
-    }
-
-    private static FlowLayoutPanel MakeGroup(params Control[] controls)
-    {
-        var group = new RowFlowPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            FlowDirection = FlowDirection.LeftToRight,
-            Margin = new Padding(0),
-            Padding = new Padding(0),
-            BackColor = Theme.Canvas,
-        };
-        foreach (Control control in controls)
-        {
-            control.Margin = new Padding(3, 2, 2, 2);
-            if (control is Button button)
-                button.Margin = new Padding(2, 1, 2, 1);
-            group.Controls.Add(control);
-        }
-        return group;
     }
 
     private static void Put(FlowLayoutPanel line, Control control)
@@ -2615,7 +2573,8 @@ public sealed partial class MainForm : Form
         }
 
         // 状态栏底色随接收计数分档（规格：20 万/50 万/100 万/200 万）
-        _statusStrip.BackColor = Theme.StatusBackground(_receive.Counter);
+        Color statusBack = Theme.StatusBackground(_receive.Counter);
+        if (_statusStrip.BackColor != statusBack) _statusStrip.BackColor = statusBack;
 
         // 复选框高亮（规格：勾选时黄，否则系统色；加回车换行在 HEX发送 勾选时不亮）
         Highlight(_hexDisplayBox, _hexDisplayBox.Checked);
@@ -2636,8 +2595,10 @@ public sealed partial class MainForm : Form
         _crcBox.BackColor = verifyBack;
 
         _timeoutLabel.Enabled = _timestampBox.Checked;           // 规格：超时标签随“加时间戳”
-        _sentStatus.Text = $"S:{Interlocked.Read(ref _sentCount)}";
-        _recvStatus.Text = $"R:{Interlocked.Read(ref _recvCount)}";
+        string sentText = $"S:{Interlocked.Read(ref _sentCount)}";
+        if (_sentStatus.Text != sentText) _sentStatus.Text = sentText;
+        string recvText = $"R:{Interlocked.Read(ref _recvCount)}";
+        if (_recvStatus.Text != recvText) _recvStatus.Text = recvText;
     }
 
     private static void Highlight(Control c, bool on)
@@ -2787,17 +2748,18 @@ public sealed partial class MainForm : Form
 
                 SendPayload(stepData.Text, _rowHex[step.Row].Checked);   // 再发送该行
 
-                for (int k = 0; k < _rowSend.Length; k++)
+                if (_loopActiveRow >= 0 && _loopActiveRow < _rowSend.Length &&
+                    _rowSend[_loopActiveRow] is ThemeButton previous)
                 {
-                    if (_rowSend[k] is not ThemeButton button) continue;
-                    button.Kind = ThemeButton.ButtonKind.Soft;
-                    button.Invalidate();
+                    previous.Kind = ThemeButton.ButtonKind.Soft;
+                    previous.Invalidate();
                 }
                 if (_rowSend[step.Row] is ThemeButton active)
                 {
                     active.Kind = ThemeButton.ButtonKind.SegmentSelected;   // 当前发送行高亮
                     active.Invalidate();
                 }
+                _loopActiveRow = step.Row;
                 return;
         }
     }
@@ -3163,17 +3125,23 @@ public sealed partial class MainForm : Form
             foreach (Control child in c.Controls) Collect(child);
         }
         Collect(_multiPanel);
+        _prewarmBatch = 12;
         _prewarmTimer.Start();
     }
 
     private void PrewarmTick()
     {
-        for (int i = 0; i < 12 && _prewarmQueue.Count > 0; i++)
+        var watch = Stopwatch.StartNew();
+        for (int i = 0; i < _prewarmBatch && _prewarmQueue.Count > 0; i++)
         {
             Control c = _prewarmQueue.Dequeue();
             try { _ = c.Handle; } catch { }
         }
-        if (_prewarmQueue.Count == 0) _prewarmTimer.Stop();
+        if (_prewarmQueue.Count == 0) { _prewarmTimer.Stop(); return; }
+        // 句柄创建很快时加大批量，尽早还清启动欠账；慢则退回，避免 startup 抖动。
+        double ms = watch.Elapsed.TotalMilliseconds;
+        if (ms < 6 && _prewarmBatch < 96) _prewarmBatch *= 2;
+        else if (ms > 14 && _prewarmBatch > 12) _prewarmBatch /= 2;
     }
 
     /// <summary>某一页的多条表格第一次用到时才建：99 行 × 6 个控件，三页提前建代价太大。</summary>
@@ -3780,6 +3748,9 @@ public sealed partial class MainForm : Form
     private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
     {
         _rateTimer.Stop();
+        _statusTimer.Stop();
+        _displayTimer.Stop();
+        _prewarmTimer.Stop();
         _abortFlag = true;
         _loopSendBox.Checked = false;
         _timerSendBox.Checked = false;
