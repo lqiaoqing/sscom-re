@@ -12,11 +12,16 @@ public enum PortKind
 }
 
 /// <summary>
-/// sscom51.ini 的文本格式（规格「保存参数与导入 ini」）。
+/// sscomRe.ini 的文本格式（规格「保存参数与导入 ini」，键位沿用原版 sscom51.ini）。
 /// 行尾 CRLF。行数据里的逗号、CR、LF 写成 0x02、0x03、0x04。设置行是 N键=,&lt;值&gt;。
 /// </summary>
 public static class IniDocument
 {
+    /// <summary>本程序保存参数用的文件名；读写都跟着当前工作目录。</summary>
+    public const string FileName = "sscomRe.ini";
+    /// <summary>原版程序的文件名，只在首次启动做一次性迁移时读取。</summary>
+    public const string LegacyFileName = "sscom51.ini";
+
     public const string CommentHex = ";\"=\"后面的H表示这是个HEX数据串";
     public const string CommentNx = ";Nx表示第几条定义的字符串(1<x<=N)";
     public const string SaveFailedMessage = "无法保存ini文件!请拷贝exe文件到且它目录试试.";
@@ -29,7 +34,27 @@ public static class IniDocument
     private static readonly Encoding Gbk = CreateGbk();
 
     public static string CurrentPath() =>
-        Path.Combine(Directory.GetCurrentDirectory(), "sscom51.ini");
+        Path.Combine(Directory.GetCurrentDirectory(), FileName);
+
+    /// <summary>
+    /// 旧名 sscom51.ini 的一次性迁移：新文件不存在而旧文件存在时复制一份。
+    /// 只复制不删除——原版 sscom5.13.1 可能仍在同一目录运行，删掉会丢它的配置。
+    /// 任何失败都静默跳过，按默认值启动，不阻塞开窗。
+    /// </summary>
+    public static void MigrateLegacy()
+    {
+        try
+        {
+            string legacy = Path.Combine(Directory.GetCurrentDirectory(), LegacyFileName);
+            string current = CurrentPath();
+            if (File.Exists(current) || !File.Exists(legacy)) return;
+            File.Copy(legacy, current, false);
+        }
+        catch
+        {
+            // 目录不可写等情况：保持默认配置启动
+        }
+    }
 
     public static string Save(IniSnapshot snap)
     {

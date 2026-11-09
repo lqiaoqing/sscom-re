@@ -12,6 +12,7 @@
 
 # Local runtime config
 /sscom51.ini
+/sscomRe.ini
 
 # NuGet
 *.nupkg

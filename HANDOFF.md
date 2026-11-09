@@ -57,7 +57,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
   Checksums.cs          校验模式 1–7
   TerminalInput.cs      终端按键纯逻辑（缓冲、吞键、发送计数）
   MultiSendPlanner.cs   多条发送状态机（纯逻辑）
-  IniDocument.cs        sscom51.ini 读写（1–3 页最多 297 行 + 设置键）
+  IniDocument.cs        sscomRe.ini 读写（1–3 页最多 297 行 + 设置键）
   PortSettingsDialog.cs 自建「更多串口设置」对话框
   WindowPlacement.cs    N1082–N1085 窗口几何夹取
   SaveDataDialog.cs     保存数据前选择目录
@@ -95,7 +95,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 | M5 多条字符串 297 行（默认 1 页，可增至 3 页） | ✅ 已建 |
 | M6 网络 TCP/UDP/模式联动/端口菜单 | ✅ 回环测试 |
 | M7 终端仿真 + 更多串口设置 | ✅ 已建；按键顺序/退格/吞键/GBK 各有自检 |
-| M8 sscom51.ini 保存/导入 | ✅ 已建；含往返与旧格式兼容自检 |
+| M8 sscomRe.ini 保存/导入 | ✅ 已建；含往返与旧格式兼容自检 |
 | M9 窗口几何/字体背景色/发布 | ✅ 已建；几何夹取/字体应用有自检 |
 | UI Phase 1 深/浅主题（换皮，不重排） | ✅ 已建；DWM 深/浅标题栏、自绘控件、暗色菜单/下拉/滚动条、自绘多条分页、N1092 记忆 |
 | UI Phase 2 三栏工作区 + 富文本日志 | ✅ 已建；左连接栏、中日志/composer、右多条抽屉、RX/TX/错误分色、搜索/暂停/复制、速率/缓冲 |
@@ -139,7 +139,7 @@ taskkill //IM sscomRe_v1.8.2.exe //F
 
 **约定：**
 
-- `sscom51.ini` 按**当前工作目录**读写；自检和冒烟务必在 `bin/net48` 下启动。自检会自动备份/恢复现有 ini，避免测试字体、模式、窗口几何污染用户配置。
+- `sscomRe.ini` 按**当前工作目录**读写；自检和冒烟务必在 `bin/net48` 下启动。自检会自动备份/恢复现有 ini，避免测试字体、模式、窗口几何污染用户配置。
 - 不要杀用户正在用的窗口；编译报 `MSB3027/文件被锁定` 说明 `bin/net48/sscomRe_v1.8.2.exe` 正在运行，先关闭再编译，不要用 `-o` 另开目录。
 - 任何未处理异常都会写 exe 同目录的 `crash.log`，先看它。
 - 新增逻辑尽量抽成**纯类**（如 `Checksums`、`TerminalInput`、`MultiSendPlanner`）并在 `--selftest` 加用例；网络类可写本机回环测试。
@@ -174,7 +174,7 @@ taskkill //IM sscomRe_v1.8.2.exe //F
 - 数据字段转义：`,`→`0x02`、CR→`0x03`、LF→`0x04`；设置行格式 `N<键>=,<值>`。
 - 关窗：停定时器 → `SaveConfig()` → 断网络/关串口。保存几何时最大化用 `RestoreBounds`，不保存屏幕外边界。
 - 多条数据/顺序/延时框按键走约 400ms 防抖再写 ini；勾选、注释和「保存参数」仍马上写。关窗会停掉防抖定时器再按当前控件内容写一次。
-- 导入 ini：选文件 → 覆盖写到当前目录 `sscom51.ini` → `LoadConfig()` 全量重载；读写失败文案沿用规格。
+- 导入 ini：选文件 → 覆盖写到当前目录 `sscomRe.ini` → `LoadConfig()` 全量重载；读写失败文案沿用规格。
 - 已打开串口的线路参数（数据位/停止位/校验/流控/缓冲/超时）不会即时重配，**下次打开生效**（WinForms SerialPort 限制，对话框里有提示）。
 - 已打开串口时从自绘端口浮层、「通讯端口」菜单或 F2 手动输入换到另一个 COM 口：`ShouldReopenSerial` 判断后关旧口并 `OpenPort()`。所有用户选择都经 `SchedulePortReopen` **BeginInvoke 延后**到 ComboBox 文本更新之后再读当前选择；早期版本在 SelectionChangeCommitted 里同步读 Text，会读到上一个端口，出现“选 COM36 还是 COM38 数据、再选 COM37 才变 COM36”的慢一拍。程序化刷新/导入 ini 不触发。`_portOpenIntent` 在用户打开端口时置真，失败后下一次选择仍会尝试；用户显式关串口或切网络时清零。换口期间旧端口的 `DataReceived` 异常不再弹框（`Close` 先清 `_port`，只对当前端口报错）。
 
@@ -298,7 +298,7 @@ taskkill //IM sscomRe_v1.8.2.exe //F
 | 换口失败后 `_port.IsOpen=false` → 下一次选择不再自动打开 | 用 `_portOpenIntent` 记录用户“保持打开”的意图，失败后仍继续尝试；显式关串口/切网络清零 |
 | 快速换口时旧端口的 `DataReceived` 读异常 → 弹模态框挡住后续选择 | `Close` 先清 `_port`，读异常只在 `ReferenceEquals(_port, sp)` 时上报，旧端口异常静默 |
 | 端口下拉只显示 COMx，多设备难区分；描述文本若直接进 ini/比较会污染逻辑 | 显示 `COM38 · USB 串行设备`；`NormalizePortName` 用于打开/比较/保存，`SelectedSerialPortName()` 只给状态和 ini |
-| `bin/net48/sscom51.ini` 的 N1063=1 时，`--selftest` 在 `form.Show()` 后按规格自动打开串口；口打不开就弹出「打开串口」模态框，自检停住，stdout 看起来像挂死 | 这是用户配置，不是用例失败。要跑完自检就先点掉这个框，或临时关掉「启动时立即打开串口」。自检结束会按字节恢复 ini；中途杀掉进程则不会恢复 |
+| `bin/net48/sscomRe.ini` 的 N1063=1 时，`--selftest` 在 `form.Show()` 后按规格自动打开串口；口打不开就弹出「打开串口」模态框，自检停住，stdout 看起来像挂死 | 这是用户配置，不是用例失败。要跑完自检就先点掉这个框，或临时关掉「启动时立即打开串口」。自检结束会按字节恢复 ini；中途杀掉进程则不会恢复 |
 | 搜索/标记逐处 Select+SelectionBackColor 涂几千处、每次操作全清全涂 → 1–2.7 秒冻结，越用越慢 | 视口限域上色 + 命中缓存：只涂看得见的，滚动增量维护，Enter 不全清全涂（§5.7）；用 `--bench-mark` 回归 |
 | EM_SETCHARFORMAT 也触发 TextChanged → 涂色自己把命中缓存当「用户编辑」失效，缓存永远不命中、滚动后无命中可涂 | 涂色/取色消息包在 `_programmaticTextChanges` 计数里；计数为 0 的 TextChanged 才失效缓存 |
 | 读色测试钩子「读前先补涂」→ 把刚清掉的命中又从缓存涂回来，清除恢复类断言假失败 | 读色钩子必须纯读；用户看到的就是已涂状态，视口外本来就没颜色 |

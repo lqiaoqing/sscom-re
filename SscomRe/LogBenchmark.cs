@@ -23,7 +23,7 @@ internal static class LogBenchmark
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        string ini = Path.Combine(AppContext.BaseDirectory, "sscom51.ini");
+        string ini = Path.Combine(AppContext.BaseDirectory, IniDocument.FileName);
         byte[]? backup = File.Exists(ini) ? File.ReadAllBytes(ini) : null;
         try
         {

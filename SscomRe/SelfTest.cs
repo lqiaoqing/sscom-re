@@ -457,7 +457,7 @@ internal static class SelfTest
             CheckText("几何top装不下", WindowPlacement.Clamp(700, 600, 250, 1000, 1920, 1080).Top.ToString(), "50");
         }
 
-        // —— sscom51.ini 往返 ——
+        // —— sscomRe.ini 往返 ——
         {
             var snap = new IniSnapshot
             {
@@ -600,7 +600,7 @@ internal static class SelfTest
             Directory.CreateDirectory(dir);
             try
             {
-                string path = Path.Combine(dir, "sscom51.ini");
+                string path = Path.Combine(dir, IniDocument.FileName);
                 IniDocument.WriteFile(path, snap);
                 var fromFile = IniDocument.Load(IniDocument.ReadFile(path));
                 CheckText("ini 文件往返", IniDocument.Save(fromFile) == t1 ? "yes" : "no", "yes");
@@ -1203,7 +1203,7 @@ internal static class SelfTest
 
         // —— 主窗体：接收区占大头，选项保持一行，发送框是矮条 ——
         {
-            string ini = Path.Combine(AppContext.BaseDirectory, "sscom51.ini");
+            string ini = Path.Combine(AppContext.BaseDirectory, IniDocument.FileName);
             byte[]? iniBackup = File.Exists(ini) ? File.ReadAllBytes(ini) : null;
             using var form = new MainForm();
             CheckText("标题显示版本", form.Text.Contains(MainForm.AppVersion) ? "yes" : "no", "yes");

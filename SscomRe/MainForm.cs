@@ -3784,6 +3784,7 @@ public sealed partial class MainForm : Form
 
     private void LoadConfig()
     {
+        IniDocument.MigrateLegacy();
         string path = IniPath();
         IniSnapshot snap;
         if (!File.Exists(path))
