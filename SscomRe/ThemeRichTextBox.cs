@@ -24,11 +24,6 @@ internal sealed class ThemeRichTextBox : RichTextBox
     /// <summary>用户滚动视口（滚轮/滚动条/翻页键）后触发，供标记层增量补涂。</summary>
     internal event EventHandler? ViewChanged;
 
-    /// <summary>全文比窗口长时，滚轮交给外面的行滚动条，不再在这一小段里打转。</summary>
-    internal bool Virtualized;
-
-    internal event EventHandler<int>? WheelLines;
-
     public ThemeRichTextBox()
     {
         BorderStyle = BorderStyle.None;
@@ -126,13 +121,6 @@ internal sealed class ThemeRichTextBox : RichTextBox
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_MOUSEWHEEL && Virtualized)
-        {
-            int delta = (short)((m.WParam.ToInt64() >> 16) & 0xffff);
-            int lines = delta > 0 ? -3 : delta < 0 ? 3 : 0;
-            if (lines != 0) WheelLines?.Invoke(this, lines);
-            return;
-        }
         base.WndProc(ref m);
         switch (m.Msg)
         {

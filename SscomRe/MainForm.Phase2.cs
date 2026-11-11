@@ -742,16 +742,8 @@ public sealed partial class MainForm
 
         var recvHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = Theme.Border };
         _logHost = recvHost;
-        _logScroll = new VScrollBar
-        {
-            Dock = DockStyle.Right,
-            Visible = false,
-            Width = SystemInformation.VerticalScrollBarWidth,
-        };
-        _logScroll.Scroll += OnLogScroll;
-        _recvBox.WheelLines += OnLogWheel;
+        _recvBox.ScrollBars = RichTextBoxScrollBars.Vertical;
         recvHost.Controls.Add(_recvBox);
-        recvHost.Controls.Add(_logScroll);
         center.Controls.Add(logBar, 0, 0);
         center.Controls.Add(recvHost, 0, 1);
         center.Controls.Add(composer, 0, 2);

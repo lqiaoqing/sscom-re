@@ -376,7 +376,7 @@ public sealed partial class MainForm : Form
         get
         {
             Version? version = typeof(MainForm).Assembly.GetName().Version;
-            return version is null ? "1.8.3" : $"{version.Major}.{version.Minor}.{version.Build}";
+            return version is null ? "1.8.4" : $"{version.Major}.{version.Minor}.{version.Build}";
         }
     }
 
@@ -2186,7 +2186,6 @@ public sealed partial class MainForm : Form
         _logDoc.Clear();
         _viewStart = 0;
         _viewLength = 0;
-        UpdateLogScrollBar();
         _receive.Clear();                     // 三个累积串与半字节状态一并清空
         Interlocked.Exchange(ref _sentCount, 0);   // 规格：清除窗口把两个计数清 0
         Interlocked.Exchange(ref _recvCount, 0);

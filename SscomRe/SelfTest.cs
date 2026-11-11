@@ -1321,8 +1321,7 @@ internal static class SelfTest
                 form.CompletePendingRenderLogForTest();
                 CheckText("分块重画可同步收尾", form.RenderLogBusyForTest ? "yes" : "no", "no");
                 CheckText("同步收尾后内容完整", form.LogDocumentLengthForTest.ToString(), chunkText.Length.ToString());
-                CheckText("长日志窗口只留末尾",
-                    recv.TextLength == LogWindow.BudgetChars && form.LogDocumentTextForTest.EndsWith(recv.Text) ? "yes" : "no", "yes");
+                CheckText("长日志整篇在窗口", recv.TextLength == chunkText.Length ? "yes" : "no", "yes");
                 form.RenderLogForTest("");
                 Application.DoEvents();
 
@@ -1422,8 +1421,7 @@ internal static class SelfTest
                 Application.DoEvents();
                 CheckText("大段恢复后长度增加", form.LogDocumentLengthForTest == frozenDoc + 70_000 ? "yes" : "no", "yes");
                 CheckText("大段恢复后旧内容还在", form.LogDocumentTextForTest.Contains(anchor) ? "yes" : "no", "yes");
-                CheckText("大段恢复后窗口是末尾",
-                    recv.TextLength <= LogWindow.BudgetChars && form.LogDocumentTextForTest.EndsWith(recv.Text) ? "yes" : "no", "yes");
+                CheckText("大段恢复后整篇在窗口", recv.TextLength == form.LogDocumentLengthForTest ? "yes" : "no", "yes");
 
                 const string visible = "VISIBLE-MARKER-9f3c";
                 form.AppendLogForTest(visible);
@@ -1471,8 +1469,7 @@ internal static class SelfTest
                     int bCount = 0;
                     foreach (char c in form.LogDocumentTextForTest) if (c == 'B') bCount++;
                     CheckText("截断段不重复", bCount.ToString(), "30000");
-                    CheckText("截断后窗口是全文末尾",
-                        recv.TextLength <= LogWindow.BudgetChars && form.LogDocumentTextForTest.EndsWith(recv.Text) ? "yes" : "no", "yes");
+                    CheckText("截断后行存储与窗口一致", form.LogDocumentTextForTest == recv.Text ? "yes" : "no", "yes");
                     form.SearchForTest("B");
                     CheckText("截断后搜索可用", form.SearchMarkCountForTest > 0 ? "yes" : "no", "yes");
                     form.ClearSearchForTest();

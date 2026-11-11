@@ -1,8 +1,8 @@
 # 交接文档：sscomRe（串口/网络数据调试器 定制版）
 
 > 行为规格的唯一依据是 [`sscom5.13.1-rewrite-spec.md`](sscom5.13.1-rewrite-spec.md)；本文件只做工程索引、架构约定和已知取舍。
-> 当前版本 **v1.8.3**（2026-11-11 归档）。日志按行存储，长日志只画末尾一段；显示栏撤销不再删打印；串口拔掉后按原口重开。v1.8.2 是搜索/标记视口限域上色。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
-> 当前状态（2026-11-11）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 日志正文在 `LogDocument`。超过 4.8 万字符时接收框只画末尾一段，往上翻再换出前面的行。串口掉线后按原口重开。`--selftest` **625/625** 通过。原程序、镜像和反编译源码未纳入版本库。
+> 当前版本 **v1.8.4**（2026-11-11）。接收框恢复整篇已显示日志，一根滚动条。v1.8.3 的「只画末尾一段」已撤回。日志按行存储、撤销和串口重开仍在。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前状态（2026-11-11）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 日志正文在 `LogDocument`，接收框与行表是同一篇全文。串口掉线后按原口重开。`--selftest` **625/625** 通过。原程序、镜像和反编译源码未纳入版本库。
 
 ---
 
@@ -113,7 +113,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 **验证口径：**
 
 - `dotnet build -c Release` → 0 警告 0 错误
-- `sscomRe_v1.8.3.exe --selftest` → `pass=625 fail=0`
+- `sscomRe_v1.8.4.exe --selftest` → `pass=625 fail=0`
 - 启动冒烟 ≥5 秒无 `crash.log`
 - 本次环境有 COM38/COM39，只做了接收、换口和侧栏伸缩冒烟；DTR/RTS、发送文件、定时发送与真实网口仍需在目标硬件复验
 
@@ -124,24 +124,24 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 ```bash
 cd SscomRe
 dotnet build -c Release
-# 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.3.exe（csproj 固定 OutputPath + AssemblyName）
+# 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.4.exe（csproj 固定 OutputPath + AssemblyName）
 
 cd bin/net48
-./sscomRe_v1.8.3.exe --selftest          # 必须 pass=625 fail=0
-./sscomRe_v1.8.3.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
-./sscomRe_v1.8.3.exe --bench-mark 1000000 # 可选：搜索/标记/滚动维护耗时，见 CHANGELOG 2026-11-09
+./sscomRe_v1.8.4.exe --selftest          # 必须 pass=625 fail=0
+./sscomRe_v1.8.4.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
+./sscomRe_v1.8.4.exe --bench-mark 1000000 # 可选：搜索/标记/滚动维护耗时，见 CHANGELOG 2026-11-09
 
 # 冒烟：跑 ≥5 秒，检查没崩
 rm -f crash.log
-(./sscomRe_v1.8.3.exe &) && sleep 5
+(./sscomRe_v1.8.4.exe &) && sleep 5
 ls crash.log && echo "崩了，看日志" || echo "正常"
-taskkill //IM sscomRe_v1.8.3.exe //F
+taskkill //IM sscomRe_v1.8.4.exe //F
 ```
 
 **约定：**
 
 - `sscomRe.ini` 按**当前工作目录**读写；自检和冒烟务必在 `bin/net48` 下启动。自检会自动备份/恢复现有 ini，避免测试字体、模式、窗口几何污染用户配置。
-- 不要杀用户正在用的窗口；编译报 `MSB3027/文件被锁定` 说明 `bin/net48/sscomRe_v1.8.3.exe` 正在运行，先关闭再编译，不要用 `-o` 另开目录。
+- 不要杀用户正在用的窗口；编译报 `MSB3027/文件被锁定` 说明 `bin/net48/sscomRe_v1.8.4.exe` 正在运行，先关闭再编译，不要用 `-o` 另开目录。
 - 任何未处理异常都会写 exe 同目录的 `crash.log`，先看它。
 - 新增逻辑尽量抽成**纯类**（如 `Checksums`、`TerminalInput`、`MultiSendPlanner`）并在 `--selftest` 加用例；网络类可写本机回环测试。
 - 每次改动跑：build → selftest → 5 秒冒烟，三步都过再汇报。

@@ -2,9 +2,9 @@
 
 按逆向整理出的行为规格，用 **C# WinForms / .NET Framework 4.8** 重写 `sscom5.13.1.exe`（Delphi/VCL 串口网络调试工具）的日常收发功能。
 
-- 当前版本：**v1.8.3**（2026-11-11 归档）。日志按行存储，超过约 4.8 万字符时窗口只画末尾一段；显示栏撤销不再删掉已打印的行；串口拔掉后按原口重开。版本记录见 [CHANGELOG.md](CHANGELOG.md)
+- 当前版本：**v1.8.4**（2026-11-11）。接收框恢复整篇已显示日志、一根滚动条。日志按行存储、显示栏撤销、串口拔掉后按原口重开仍在。版本记录见 [CHANGELOG.md](CHANGELOG.md)
 - 行为唯一依据：[sscom5.13.1-rewrite-spec.md](sscom5.13.1-rewrite-spec.md)
-- 当前状态：M1–M9 全部实现；Phase 1–3 与 UI-1 至 UI-21 已落地。日志正文按行存储，查找、保存、复制和导出读行表；超过约 4.8 万字符时窗口只画末尾，往上翻再换出前面的行。日志查找可计数、跳转，并按规则匹配。Ctrl+F 放入选中文字，Enter 高亮命中；双击只标当前屏幕附近，单击或 Esc 取消。搜索框右侧箭头拉出最近 15 条，写入 `N1103`。右键颜色标记留到「清除标记」，该命令也去掉双击高亮。显示栏 Ctrl+Z / Ctrl+Y。搜索高亮和颜色标记只涂视口附近，滚动时增量补涂，长日志下不再卡顿。Trace 滑条可拖，时间线数字是列表里还在的条数，最多 300。`--selftest` 625/625 通过
+- 当前状态：M1–M9 全部实现；Phase 1–3 与 UI-1 至 UI-21 已落地。日志正文按行存储，查找、保存、复制和导出读行表；接收框里仍是整篇已显示的日志。日志查找可计数、跳转，并按规则匹配。Ctrl+F 放入选中文字，Enter 高亮命中；双击只标当前屏幕附近，单击或 Esc 取消。搜索框右侧箭头拉出最近 15 条，写入 `N1103`。右键颜色标记留到「清除标记」，该命令也去掉双击高亮。显示栏 Ctrl+Z / Ctrl+Y。搜索高亮和颜色标记只涂视口附近，滚动时增量补涂，长日志下不再卡顿。Trace 滑条可拖，时间线数字是列表里还在的条数，最多 300。`--selftest` 625/625 通过
 - 目标系统：Windows 10/11（自带 .NET Framework 4.8）
 - 原版程序、解包镜像和反编译源码**不在本仓库中**，详见 [_analysis/README.md](_analysis/README.md)
 
@@ -115,9 +115,9 @@ dotnet build -c Release
 输出固定为：
 
 ```
-SscomRe/bin/net48/sscomRe_v1.8.3.exe
-SscomRe/bin/net48/sscomRe_v1.8.3.exe.config
-SscomRe/bin/net48/sscomRe_v1.8.3.pdb
+SscomRe/bin/net48/sscomRe_v1.8.4.exe
+SscomRe/bin/net48/sscomRe_v1.8.4.exe.config
+SscomRe/bin/net48/sscomRe_v1.8.4.pdb
 ```
 
 可执行文件名由 csproj 的 `AssemblyName` 指向 `sscomRe_v$(Version)`；图标为 `SscomRe/Assets/sscomRe.ico`，同时嵌入 exe 和窗口标题栏。
@@ -126,11 +126,11 @@ SscomRe/bin/net48/sscomRe_v1.8.3.pdb
 
 ## 运行
 
-双击 `sscomRe_v1.8.3.exe`，或在命令行中：
+双击 `sscomRe_v1.8.4.exe`，或在命令行中：
 
 ```bash
 cd SscomRe/bin/net48
-./sscomRe_v1.8.3.exe
+./sscomRe_v1.8.4.exe
 ```
 
 注意：`sscomRe.ini` 按**当前工作目录**读写。从仓库根启动会读写根目录的 ini；从 `bin/net48` 启动会读写该目录的 ini。从资源管理器双击时当前目录就是 exe 目录，与原版行为一致。
@@ -139,7 +139,7 @@ cd SscomRe/bin/net48
 
 ```bash
 cd SscomRe/bin/net48
-./sscomRe_v1.8.3.exe --selftest
+./sscomRe_v1.8.4.exe --selftest
 ```
 
 - 当前结果：`SELFTEST pass=625 fail=0`（2026-11-11。含日志窗口只留末尾、串口掉线重开）
@@ -156,23 +156,23 @@ VS2310 面板的解析器可离线回放 `sscomRe` 的 HTML 日志，便于按�
 
 ```bash
 # 打印快照/事件/上报统计
-./sscomRe_v1.8.3.exe --mt-parse ReceivedHtml-COM38-....html
+./sscomRe_v1.8.4.exe --mt-parse ReceivedHtml-COM38-....html
 
 # 用完整日志渲染面板截图（可选 --light 浅色、--compact 紧凑、--diag 诊断、--cat 类别菜单）
-./sscomRe_v1.8.3.exe --mt-ui ReceivedHtml-COM38-....html main-trace.png
+./sscomRe_v1.8.4.exe --mt-ui ReceivedHtml-COM38-....html main-trace.png
 
 # 渲染会话摘要 / 链路与电源 / 外设明细弹层
-./sscomRe_v1.8.3.exe --mt-ui ReceivedHtml-COM38-....html summary.png --popup summary
+./sscomRe_v1.8.4.exe --mt-ui ReceivedHtml-COM38-....html summary.png --popup summary
 ```
 
 ## 日志压测
 
 ```bash
 cd SscomRe/bin/net48
-./sscomRe_v1.8.3.exe --bench-log 2 30       # 2 MiB，30 KiB/块，文本显示
-./sscomRe_v1.8.3.exe --bench-log 1 30 --hex # HEX 显示
-./sscomRe_v1.8.3.exe --bench-log 1 30 --shot bench.png  # 额外保存一张分色日志截图
-./sscomRe_v1.8.3.exe --bench-mark 1000000   # 搜索/标记/滚动维护耗时（默认 1M 字符）
+./sscomRe_v1.8.4.exe --bench-log 2 30       # 2 MiB，30 KiB/块，文本显示
+./sscomRe_v1.8.4.exe --bench-log 1 30 --hex # HEX 显示
+./sscomRe_v1.8.4.exe --bench-log 1 30 --shot bench.png  # 额外保存一张分色日志截图
+./sscomRe_v1.8.4.exe --bench-mark 1000000   # 搜索/标记/滚动维护耗时（默认 1M 字符）
 ```
 
 压测走真实窗体的 `HandleIncoming → DrainDisplay → RTF 插入` 路径，统计每块的平均/最大界面耗时；默认目标为 30 KiB/块，对应 1 MiB/s 接收：
@@ -187,7 +187,7 @@ cd SscomRe/bin/net48
 目标机只需 Windows 10/11 自带的 .NET Framework 4.8：
 
 1. `dotnet build -c Release`
-2. 拷贝 `sscomRe_v1.8.3.exe` 和 `sscomRe_v1.8.3.exe.config` 到目标目录
+2. 拷贝 `sscomRe_v1.8.4.exe` 和 `sscomRe_v1.8.4.exe.config` 到目标目录
 3. 在该目录运行（ini 与保存/接收文件都写在运行目录）
 
 不需要安装 .NET 运行时，也不提供单文件发布。
@@ -268,7 +268,7 @@ SscomRe/                      工程源码（.NET Framework 4.8 WinForms）
 
 ## 故障排查
 
-- **编译报 `MSB3027` / 文件被锁定**：`sscomRe_v1.8.3.exe` 正在运行，关闭窗口后重编，不要用 `-o` 换输出目录
+- **编译报 `MSB3027` / 文件被锁定**：`sscomRe_v1.8.4.exe` 正在运行，关闭窗口后重编，不要用 `-o` 换输出目录
 - **启动即闪退**：查看 exe 同目录的 `crash.log`
 - **端口下拉只有 TCPClient**：本机没有枚举到串口；按规格自动切到 TCP 客户端，插好设备后点「通讯端口 → 刷新串口列表」
 - **保存参数失败**：确认 exe 所在目录（或当前工作目录）可写，检查 `sscomRe.ini`

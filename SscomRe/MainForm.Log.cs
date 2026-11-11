@@ -16,11 +16,6 @@ public sealed partial class MainForm
     private int _viewStart;
     private int _viewLength;
     private bool _suppressDocRecord;
-    private bool _keepDocOnRender;
-    private bool _fittingWindow;
-    private int _pendingViewStart = -1;
-    private VScrollBar? _logScroll;
-    private bool _logScrollUpdating;
 
     private const int WM_SETREDRAW = 0x000B;
     private const int RenderChunkChars = 64 * 1024;
@@ -70,16 +65,11 @@ public sealed partial class MainForm
 
     private void AppendFormatted(string text)
     {
-        // 行表记下全文。窗口超长时只把末尾画进去；自动滚动关掉且已经超长，则先不画，免得把正在看的旧行冲掉。
-        bool record = !_suppressDocRecord;
-        if (record) _logDoc.Append(text);
-        if (record && _autoScrollBox is { Checked: false } && _logDoc.Length > LogWindow.BudgetChars)
-        {
-            UpdateLogScrollBar();
-            return;
-        }
+        // 行表和接收框都是全文。滚动条对着这一整篇，从第一行到最后一行。
+        if (!_suppressDocRecord) _logDoc.Append(text);
         AppendFormattedPaint(text);
-        if (record && !_fittingWindow) FitLogWindow();
+        _viewStart = 0;
+        _viewLength = _recvBox.TextLength;
     }
 
     private void AppendFormattedPaint(string text)
@@ -225,16 +215,6 @@ public sealed partial class MainForm
 
     private void BeginPaintLog(string text, bool clear)
     {
-        if (clear && !_keepDocOnRender && text.Length > LogWindow.BudgetChars)
-        {
-            _logDoc.Replace(text);
-            (int start, int length) = LogWindow.Tail(_logDoc, LogWindow.BudgetChars);
-            _suppressDocRecord = true;
-            _keepDocOnRender = true;
-            _pendingViewStart = start;
-            BeginPaintLog(_logDoc.Slice(start, length), clear: true);
-            return;
-        }
         if (!_recvBox.IsHandleCreated)
         {
             MutateRecv(() =>
@@ -242,16 +222,10 @@ public sealed partial class MainForm
                 if (clear) _recvBox.Text = text;
                 else _recvBox.AppendText(text);
             });
-            if (!_keepDocOnRender)
-            {
-                if (clear) _logDoc.Replace(text);
-                else if (!_suppressDocRecord) _logDoc.Append(text);
-            }
-            else _keepDocOnRender = false;
-            _viewStart = _pendingViewStart >= 0 ? _pendingViewStart : 0;
-            _pendingViewStart = -1;
+            if (clear) _logDoc.Replace(text);
+            else if (!_suppressDocRecord) _logDoc.Append(text);
+            _viewStart = 0;
             _viewLength = _recvBox.TextLength;
-            _suppressDocRecord = false;
             return;
         }
         _renderSelStart = _recvBox.SelectionStart;
@@ -274,8 +248,7 @@ public sealed partial class MainForm
         if (clear)
         {
             MutateRecv(() => _recvBox.Clear());
-            if (!_keepDocOnRender) _logDoc.Clear();
-            else _keepDocOnRender = false;
+            _logDoc.Clear();
         }
         if (string.IsNullOrEmpty(text))
         {
@@ -355,20 +328,11 @@ public sealed partial class MainForm
         }
         if (IsDisposed || !IsHandleCreated) return;
 
-        if (_pendingViewStart >= 0)
-        {
-            _viewStart = _pendingViewStart;
-            _pendingViewStart = -1;
-        }
-        else if (_logDoc.Length <= LogWindow.BudgetChars)
-            _viewStart = 0;
+        _viewStart = 0;
         _viewLength = _recvBox.TextLength;
         _suppressDocRecord = false;
-        UpdateLogScrollBar();
         if (_autoScrollBox.Checked)
-        {
             EnsureRecvAtLatest();
-        }
         else
         {
             int start = Math.Min(_renderSelStart, _recvBox.TextLength);
@@ -1393,11 +1357,10 @@ public sealed partial class MainForm
     private void OnRecvTextChanged(object? sender, EventArgs e)
     {
         if (_programmaticTextChanges > 0) return;
-        // 敲字、粘贴、撤销只改窗口里这一段，按这一段写回行表。
-        int replaced = _viewLength > 0 ? _viewLength : _logDoc.Length;
-        _logDoc.ReplaceRange(_viewStart, replaced, _recvBox.Text);
+        // 接收框里就是全文，手改按整篇写回行表。
+        _logDoc.Replace(_recvBox.Text);
+        _viewStart = 0;
         _viewLength = _recvBox.TextLength;
-        if (_logDoc.Length <= LogWindow.BudgetChars) _viewStart = 0;
         InvalidateSearchHits();
         _styleRangesDirty = true;
         _stylePaintStart = -1;
@@ -1758,129 +1721,13 @@ public sealed partial class MainForm
 
     private void RevealDocIndex(int docIndex)
     {
-        if (_recvBox is null) return;
-        if (docIndex >= _viewStart && docIndex < _viewStart + _recvBox.TextLength) return;
-        (int start, int length) = LogWindow.Cover(_logDoc, docIndex, LogWindow.BudgetChars);
-        ShowLogSlice(start, length);
+        if (_recvBox is null || docIndex < 0) return;
+        if (docIndex > _recvBox.TextLength) docIndex = _recvBox.TextLength;
+        _recvBox.SelectionStart = docIndex;
+        _recvBox.SelectionLength = 0;
+        _recvBox.ScrollToCaret();
     }
 
-    private void ShowLogSlice(int start, int length)
-    {
-        string slice = _logDoc.Slice(start, length);
-        _suppressDocRecord = true;
-        _fittingWindow = true;
-        try
-        {
-            MutateRecv(() => _recvBox.Clear());
-            if (slice.Length > 0) AppendFormattedPaint(slice);
-        }
-        finally
-        {
-            _suppressDocRecord = false;
-            _fittingWindow = false;
-        }
-        _viewStart = start;
-        _viewLength = _recvBox.TextLength;
-        UpdateLogScrollBar();
-    }
-
-    /// <summary>全文超过一窗时，自动滚动只留末尾。已经在末尾上的颜色保留，只删掉窗口顶部多出来的字。</summary>
-    private void FitLogWindow()
-    {
-        int budget = LogWindow.BudgetChars;
-        if (_logDoc.Length <= budget)
-        {
-            _viewStart = 0;
-            _viewLength = _recvBox.TextLength;
-            UpdateLogScrollBar();
-            return;
-        }
-        if (_autoScrollBox is { Checked: false })
-        {
-            UpdateLogScrollBar();
-            return;
-        }
-        (int start, int length) = LogWindow.Tail(_logDoc, budget);
-        int drop = start - _viewStart;
-        bool boxIsSuffix = _viewStart + _recvBox.TextLength == _logDoc.Length;
-        if (drop > 0 && drop < _recvBox.TextLength && boxIsSuffix)
-        {
-            MutateRecv(() =>
-            {
-                _recvBox.Select(0, drop);
-                _recvBox.SelectedText = "";
-            });
-            _viewStart = start;
-            _viewLength = _recvBox.TextLength;
-            EnsureRecvAtLatest();
-            UpdateLogScrollBar();
-            return;
-        }
-        if (drop == 0 && _recvBox.TextLength == length)
-        {
-            _viewStart = start;
-            _viewLength = length;
-            UpdateLogScrollBar();
-            return;
-        }
-        ShowLogSlice(start, length);
-        if (_autoScrollBox is { Checked: true }) EnsureRecvAtLatest();
-    }
-
-    private void UpdateLogScrollBar()
-    {
-        if (_logScroll is null || _recvBox is null) return;
-        bool virt = _logDoc.Length > LogWindow.BudgetChars && _logDoc.LineCount > 1;
-        _logScroll.Visible = virt;
-        _recvBox.ScrollBars = virt ? RichTextBoxScrollBars.None : RichTextBoxScrollBars.Vertical;
-        _recvBox.Virtualized = virt;
-        if (!virt) return;
-        _logScrollUpdating = true;
-        try
-        {
-            int lines = Math.Max(1, _recvBox.ClientSize.Height / Math.Max(1, _recvBox.Font.Height));
-            _logScroll.LargeChange = Math.Max(1, lines);
-            int max = Math.Max(0, _logDoc.LineCount - 1 + _logScroll.LargeChange - 1);
-            _logScroll.Maximum = max;
-            int line = _logDoc.LineAt(Math.Min(_viewStart, Math.Max(0, _logDoc.Length - 1)));
-            if (line < 0) line = 0;
-            int visibleMax = Math.Max(0, max - _logScroll.LargeChange + 1);
-            _logScroll.Value = Fx.Clamp(line, 0, visibleMax);
-        }
-        finally { _logScrollUpdating = false; }
-    }
-
-    private void OnLogScroll(object? sender, ScrollEventArgs e)
-    {
-        if (_logScrollUpdating || _logScroll is null) return;
-        MoveLogWindowToLine(e.NewValue);
-    }
-
-    private void OnLogWheel(object? sender, int lines)
-    {
-        if (_logScroll is not { Visible: true }) return;
-        int visibleMax = Math.Max(0, _logScroll.Maximum - _logScroll.LargeChange + 1);
-        int value = Fx.Clamp(_logScroll.Value + lines, 0, visibleMax);
-        if (value == _logScroll.Value) return;
-        _logScrollUpdating = true;
-        _logScroll.Value = value;
-        _logScrollUpdating = false;
-        MoveLogWindowToLine(value);
-    }
-
-    private void MoveLogWindowToLine(int line)
-    {
-        if (_logDoc.LineCount == 0) return;
-        if (line < 0) line = 0;
-        if (line >= _logDoc.LineCount) line = _logDoc.LineCount - 1;
-        int start = _logDoc.GetLine(line).Start;
-        (int winStart, int winLen) = LogWindow.Cover(_logDoc, start, LogWindow.BudgetChars);
-        bool atEnd = winStart + winLen >= _logDoc.Length;
-        if (winStart != _viewStart)
-            ShowLogSlice(winStart, winLen);
-        if (atEnd && _autoScrollBox is { Checked: true })
-            EnsureRecvAtLatest();
-    }
 
     // ———————————————————————— 压测钩子（--bench-log） ————————————————————————
 
