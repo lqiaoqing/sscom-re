@@ -11,6 +11,17 @@ namespace SscomRe;
 /// <summary>接收日志的分色追加、整屏重画、停止显示、搜索和复制。</summary>
 public sealed partial class MainForm
 {
+    /// <summary>逻辑日志。字符位置与接收框 Text 一致；屏幕仍整篇绘制。</summary>
+    private readonly LogDocument _logDoc = new();
+    private int _viewStart;
+    private int _viewLength;
+    private bool _suppressDocRecord;
+    private bool _keepDocOnRender;
+    private bool _fittingWindow;
+    private int _pendingViewStart = -1;
+    private VScrollBar? _logScroll;
+    private bool _logScrollUpdating;
+
     private const int WM_SETREDRAW = 0x000B;
     private const int RenderChunkChars = 64 * 1024;
     private const int MaxSearchMarks = 8000;
@@ -58,6 +69,20 @@ public sealed partial class MainForm
     private readonly StringBuilder _displayHold = new();
 
     private void AppendFormatted(string text)
+    {
+        // 行表记下全文。窗口超长时只把末尾画进去；自动滚动关掉且已经超长，则先不画，免得把正在看的旧行冲掉。
+        bool record = !_suppressDocRecord;
+        if (record) _logDoc.Append(text);
+        if (record && _autoScrollBox is { Checked: false } && _logDoc.Length > LogWindow.BudgetChars)
+        {
+            UpdateLogScrollBar();
+            return;
+        }
+        AppendFormattedPaint(text);
+        if (record && !_fittingWindow) FitLogWindow();
+    }
+
+    private void AppendFormattedPaint(string text)
     {
         List<LogFormatter.Line> lines = LogFormatter.Parse(text, _hexDisplayBox.Checked);
         Color defaultColor = _recvBox.ForeColor;
@@ -150,24 +175,39 @@ public sealed partial class MainForm
 
         _recvBox.SelectionStart = _recvBox.TextLength;
         _recvBox.SelectionLength = 0;
-        _programmaticTextChanges++;
-        try { _recvBox.SelectedRtf = rtf.ToString(); }
-        finally { _programmaticTextChanges--; }
-        _recvBox.SelectionStart = _recvBox.TextLength;
-        _recvBox.SelectionLength = 0;
-        _recvBox.SelectionColor = defaultColor;
-        _recvBox.SelectionBackColor = defaultBack;
+        MutateRecv(() =>
+        {
+            _recvBox.SelectedRtf = rtf.ToString();
+            _recvBox.SelectionStart = _recvBox.TextLength;
+            _recvBox.SelectionLength = 0;
+            _recvBox.SelectionColor = defaultColor;
+            _recvBox.SelectionBackColor = defaultBack;
+        });
     }
 
     private void AppendPlainBatch(string text, Color fore, Color back)
     {
+        MutateRecv(() =>
+        {
+            _recvBox.AppendText(text);
+            _recvBox.SelectionStart = _recvBox.TextLength;
+            _recvBox.SelectionLength = 0;
+            _recvBox.SelectionColor = fore;
+            _recvBox.SelectionBackColor = back;
+        });
+    }
+
+    /// <summary>程序改接收框：不记入撤销，也不算用户编辑。手改不要走这里。</summary>
+    private void MutateRecv(Action action)
+    {
         _programmaticTextChanges++;
-        try { _recvBox.AppendText(text); }
-        finally { _programmaticTextChanges--; }
-        _recvBox.SelectionStart = _recvBox.TextLength;
-        _recvBox.SelectionLength = 0;
-        _recvBox.SelectionColor = fore;
-        _recvBox.SelectionBackColor = back;
+        _recvBox.SuspendUndo();
+        try { action(); }
+        finally
+        {
+            _recvBox.ResumeUndo();
+            _programmaticTextChanges--;
+        }
     }
 
     private LogHighlightPalette CurrentLogPalette() => new(
@@ -185,15 +225,33 @@ public sealed partial class MainForm
 
     private void BeginPaintLog(string text, bool clear)
     {
+        if (clear && !_keepDocOnRender && text.Length > LogWindow.BudgetChars)
+        {
+            _logDoc.Replace(text);
+            (int start, int length) = LogWindow.Tail(_logDoc, LogWindow.BudgetChars);
+            _suppressDocRecord = true;
+            _keepDocOnRender = true;
+            _pendingViewStart = start;
+            BeginPaintLog(_logDoc.Slice(start, length), clear: true);
+            return;
+        }
         if (!_recvBox.IsHandleCreated)
         {
-            _programmaticTextChanges++;
-            try
+            MutateRecv(() =>
             {
                 if (clear) _recvBox.Text = text;
                 else _recvBox.AppendText(text);
+            });
+            if (!_keepDocOnRender)
+            {
+                if (clear) _logDoc.Replace(text);
+                else if (!_suppressDocRecord) _logDoc.Append(text);
             }
-            finally { _programmaticTextChanges--; }
+            else _keepDocOnRender = false;
+            _viewStart = _pendingViewStart >= 0 ? _pendingViewStart : 0;
+            _pendingViewStart = -1;
+            _viewLength = _recvBox.TextLength;
+            _suppressDocRecord = false;
             return;
         }
         _renderSelStart = _recvBox.SelectionStart;
@@ -215,9 +273,9 @@ public sealed partial class MainForm
         SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         if (clear)
         {
-            _programmaticTextChanges++;
-            try { _recvBox.Clear(); }
-            finally { _programmaticTextChanges--; }
+            MutateRecv(() => _recvBox.Clear());
+            if (!_keepDocOnRender) _logDoc.Clear();
+            else _keepDocOnRender = false;
         }
         if (string.IsNullOrEmpty(text))
         {
@@ -253,6 +311,8 @@ public sealed partial class MainForm
         }
         catch
         {
+            // 这段已经记进行表，画失败时按接收框里实际留下的文本收回。
+            if (_recvBox.IsHandleCreated && _viewStart == 0) _logDoc.Replace(_recvBox.Text);
             CancelRenderLog();
             throw;
         }
@@ -295,6 +355,16 @@ public sealed partial class MainForm
         }
         if (IsDisposed || !IsHandleCreated) return;
 
+        if (_pendingViewStart >= 0)
+        {
+            _viewStart = _pendingViewStart;
+            _pendingViewStart = -1;
+        }
+        else if (_logDoc.Length <= LogWindow.BudgetChars)
+            _viewStart = 0;
+        _viewLength = _recvBox.TextLength;
+        _suppressDocRecord = false;
+        UpdateLogScrollBar();
         if (_autoScrollBox.Checked)
         {
             EnsureRecvAtLatest();
@@ -537,7 +607,7 @@ public sealed partial class MainForm
         if (_displayPaused) FoldQueueIntoHold();
         string raw = _displayPaused && _displayHoldTruncated
             ? (_displayHoldBase ?? "") + _displayHold.ToString()
-            : _recvBox.Text + (_displayPaused ? _displayHold.ToString() : "");
+            : _logDoc.Text + (_displayPaused ? _displayHold.ToString() : "");
         return raw.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
     }
 
@@ -578,7 +648,7 @@ public sealed partial class MainForm
             return;
         }
 
-        int origin = _recvBox.SelectionStart;
+        int origin = _recvBox.SelectionStart + _viewStart;
         int originLen = _recvBox.SelectionLength;
         int pick = -1;
         bool wrapped = false;
@@ -630,7 +700,10 @@ public sealed partial class MainForm
         _searchLength = curSpan;
         if (_recvBox.IsHandleCreated)
         {
-            _recvBox.Select(curIndex, curSpan);
+            RevealDocIndex(curIndex);
+            int local = curIndex - _viewStart;
+            if (local < 0) local = 0;
+            _recvBox.Select(local, curSpan);
             _recvBox.ScrollToCaret();
         }
         MaintainPaintedMarks();
@@ -661,7 +734,7 @@ public sealed partial class MainForm
         bool matchCase = _searchCaseBox is { Checked: true };
         bool whole = _searchWordBox is { Checked: true };
         bool regex = _searchRegex;
-        int length = _recvBox.TextLength;
+        int length = _logDoc.Length;
         if (_searchHitsValid && _searchHitsQuery == query &&
             _searchHitsCase == matchCase && _searchHitsWord == whole && _searchHitsRegex == regex)
         {
@@ -670,7 +743,7 @@ public sealed partial class MainForm
             {
                 int from = Math.Max(0, _searchHitsScanEnd - query.Length + 1);
                 int readStart = from > 0 ? from - 1 : 0;
-                string tail = GetRecvTextRange(readStart, length - readStart);
+                string tail = _logDoc.Slice(readStart, length - readStart);
                 StringComparison comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
                 int at = from - readStart;
                 while (at <= tail.Length - query.Length)
@@ -686,7 +759,7 @@ public sealed partial class MainForm
             }
             // 正则增量不可靠、文本变短（撤销/截断）：整篇重扫。
         }
-        string text = _recvBox.Text;
+        string text = _logDoc.Text;
         if (!TryCollectMatches(text, query, out List<(int Index, int Length)> hits, out error))
         {
             InvalidateSearchHits();
@@ -979,7 +1052,9 @@ public sealed partial class MainForm
         if (_smartHighlight) return;             // 双击层本来就有界，单击/Esc 才清
         if (_recvBox is null || !_recvBox.IsHandleCreated) return;
         if (_searchMarks.Count == 0 && (!_searchHitsValid || _searchHits.Count == 0)) return;
-        (int start, int end) = PaintSpan();
+        (int boxStart, int boxEnd) = PaintSpan();
+        int start = boxStart + _viewStart;
+        int end = boxEnd + _viewStart;
         if (start == _searchPaintStart && end == _searchPaintEnd &&
             _searchMarks.Count > 0 && _searchHits.Count == _searchPaintHitCount) return;
         _searchPaintStart = start;
@@ -1009,8 +1084,8 @@ public sealed partial class MainForm
             int length = _recvBox.TextLength;
             foreach ((int index, int span, int back) in restored)
             {
-                if (index < 0 || span <= 0 || index + span > length) continue;
-                SetRecvRangeBack(index, span, back);
+                if (!TryBoxRange(index, span, out int boxAt)) continue;
+                SetRecvRangeBack(boxAt, span, back);
             }
             // 恢复搜索底色可能盖回颜色标记之下的旧色，把相交的已涂标记补回去。
             if (_styleMarks.Count > 0)
@@ -1029,9 +1104,9 @@ public sealed partial class MainForm
                     merged.Add(keep[k++]);
                     continue;
                 }
-                if (index < 0 || span <= 0 || index + span > length) continue;
-                int back = GetRecvRangeBack(index, span);
-                SetRecvRangeBack(index, span, Theme.SearchHighlight.ToArgb());
+                if (!TryBoxRange(index, span, out int boxAt)) continue;
+                int back = GetRecvRangeBack(boxAt, span);
+                SetRecvRangeBack(boxAt, span, Theme.SearchHighlight.ToArgb());
                 merged.Add((index, span, back));
             }
             while (k < keep.Count) merged.Add(keep[k++]);
@@ -1065,7 +1140,9 @@ public sealed partial class MainForm
         if (_recvBox is null || !_recvBox.IsHandleCreated) return;
         if (_styleRangesDirty) RebuildStyleRanges();
         if (_styleMarks.Count == 0 && _styleRanges.Count == 0) return;
-        (int start, int end) = PaintSpan();
+        (int boxStart, int boxEnd) = PaintSpan();
+        int start = boxStart + _viewStart;
+        int end = boxEnd + _viewStart;
         if (start == _stylePaintStart && end == _stylePaintEnd &&
             _styleMarks.Count > 0 && _styleRanges.Count == _stylePaintRangeCount) return;
         _stylePaintStart = start;
@@ -1092,13 +1169,12 @@ public sealed partial class MainForm
         if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         try
         {
-            int length = _recvBox.TextLength;
             // 反序恢复，叠色时后涂的先还原。
             for (int i = outside.Count - 1; i >= 0; i--)
             {
                 (int index, int span, int previous, int applied) = outside[i];
-                if (index < 0 || span <= 0 || index + span > length) continue;
-                SetRecvRangeBack(index, span, RestoreBackColor(previous, applied));
+                if (!TryBoxRange(index, span, out int boxAt)) continue;
+                SetRecvRangeBack(boxAt, span, RestoreBackColor(previous, applied));
             }
             var merged = new List<(int Index, int Length, int Previous, int Applied)>(keep.Count + incoming.Count);
             int k = 0;
@@ -1114,25 +1190,26 @@ public sealed partial class MainForm
                         continue;
                     }
                     // 同范围换色：保留最初的原色，直接盖新色。
-                    if (index >= 0 && span > 0 && index + span <= length)
+                    if (TryBoxRange(index, span, out int boxAt))
                     {
-                        SetRecvRangeBack(index, span, color);
+                        SetRecvRangeBack(boxAt, span, color);
                         merged.Add((index, span, keep[k].Previous, color));
                     }
                     k++;
                     continue;
                 }
-                if (index < 0 || span <= 0 || index + span > length) continue;
+                if (!TryBoxRange(index, span, out int at)) continue;
                 int newColor = StyleMarkColor(style).ToArgb();
-                int previous = GetRecvRangeBack(index, span);
-                SetRecvRangeBack(index, span, newColor);
+                int previous = GetRecvRangeBack(at, span);
+                SetRecvRangeBack(at, span, newColor);
                 merged.Add((index, span, previous, newColor));
             }
             while (k < keep.Count) merged.Add(keep[k++]);
             _styleMarks.Clear();
             _styleMarks.AddRange(merged);
-            int selStart = Math.Min(saveStart, length);
-            _recvBox.Select(selStart, Math.Min(saveLength, Math.Max(0, length - selStart)));
+            int shown = _recvBox.TextLength;
+            int selStart = Math.Min(saveStart, shown);
+            _recvBox.Select(selStart, Math.Min(saveLength, Math.Max(0, shown - selStart)));
         }
         finally
         {
@@ -1280,8 +1357,7 @@ public sealed partial class MainForm
     private void SetRecvRangeBack(int index, int length, int argb)
     {
         // EM_SETCHARFORMAT 也会触发 TextChanged；不算用户编辑，否则命中缓存会被自己的涂色失效。
-        _programmaticTextChanges++;
-        try
+        MutateRecv(() =>
         {
             var cr = new CHARRANGE { cpMin = index, cpMax = index + length };
             SendMessage(_recvBox.Handle, EM_EXSETSEL, IntPtr.Zero, ref cr);
@@ -1293,8 +1369,7 @@ public sealed partial class MainForm
                 szFaceName = "",
             };
             SendMessage(_recvBox.Handle, EM_SETCHARFORMAT, (IntPtr)SCF_SELECTION, ref cf);
-        }
-        finally { _programmaticTextChanges--; }
+        });
     }
 
     private string GetRecvTextRange(int start, int length)
@@ -1318,6 +1393,11 @@ public sealed partial class MainForm
     private void OnRecvTextChanged(object? sender, EventArgs e)
     {
         if (_programmaticTextChanges > 0) return;
+        // 敲字、粘贴、撤销只改窗口里这一段，按这一段写回行表。
+        int replaced = _viewLength > 0 ? _viewLength : _logDoc.Length;
+        _logDoc.ReplaceRange(_viewStart, replaced, _recvBox.Text);
+        _viewLength = _recvBox.TextLength;
+        if (_logDoc.Length <= LogWindow.BudgetChars) _viewStart = 0;
         InvalidateSearchHits();
         _styleRangesDirty = true;
         _stylePaintStart = -1;
@@ -1368,7 +1448,7 @@ public sealed partial class MainForm
     private void CopyPlainLog()
     {
         CompletePendingRenderLog();
-        string text = _recvBox.SelectionLength > 0 ? _recvBox.SelectedText : _recvBox.Text;
+        string text = _recvBox.SelectionLength > 0 ? _recvBox.SelectedText : _logDoc.Text;
         try
         {
             Clipboard.SetText(LogFormatter.StripMeta(text));
@@ -1434,7 +1514,7 @@ public sealed partial class MainForm
         if (_recvBox is null || _recvBox.SelectionLength <= 0) return;
         string selected = SelectedSearchText();
         if (all && selected.Length == 0) return;
-        int index = _recvBox.SelectionStart;
+        int index = _recvBox.SelectionStart + _viewStart;
         int length = _recvBox.SelectionLength;
         ApplyStyleMark(all, style, all ? selected : _recvBox.SelectedText, index, length, record: true);
     }
@@ -1444,8 +1524,8 @@ public sealed partial class MainForm
         if (_recvBox is null) return;
         if (all && needle.Length == 0) return;
         bool exists = all
-            ? _recvBox.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
-            : index >= 0 && length > 0 && index + length <= _recvBox.TextLength;
+            ? _logDoc.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
+            : index >= 0 && length > 0 && index + length <= _logDoc.Length;
         bool hadSearch = _searchMarks.Count > 0 && _searchBox is { TextLength: > 0 };
         if (!exists)
         {
@@ -1469,7 +1549,7 @@ public sealed partial class MainForm
         _styleRangesDirty = false;
         _styleRanges.Clear();
         if (_recvBox is null || _styleOps.Count == 0) return;
-        string text = _recvBox.Text;
+        string text = _logDoc.Text;
         foreach ((string needle, bool all, int index, int length, int style) in _styleOps)
         {
             if (!all)
@@ -1670,6 +1750,138 @@ public sealed partial class MainForm
             ? Array.Empty<string>()
             : _saveMenu.Items.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
 
+    private bool TryBoxRange(int docIndex, int span, out int boxIndex)
+    {
+        boxIndex = docIndex - _viewStart;
+        return boxIndex >= 0 && span > 0 && _recvBox is not null && boxIndex + span <= _recvBox.TextLength;
+    }
+
+    private void RevealDocIndex(int docIndex)
+    {
+        if (_recvBox is null) return;
+        if (docIndex >= _viewStart && docIndex < _viewStart + _recvBox.TextLength) return;
+        (int start, int length) = LogWindow.Cover(_logDoc, docIndex, LogWindow.BudgetChars);
+        ShowLogSlice(start, length);
+    }
+
+    private void ShowLogSlice(int start, int length)
+    {
+        string slice = _logDoc.Slice(start, length);
+        _suppressDocRecord = true;
+        _fittingWindow = true;
+        try
+        {
+            MutateRecv(() => _recvBox.Clear());
+            if (slice.Length > 0) AppendFormattedPaint(slice);
+        }
+        finally
+        {
+            _suppressDocRecord = false;
+            _fittingWindow = false;
+        }
+        _viewStart = start;
+        _viewLength = _recvBox.TextLength;
+        UpdateLogScrollBar();
+    }
+
+    /// <summary>全文超过一窗时，自动滚动只留末尾。已经在末尾上的颜色保留，只删掉窗口顶部多出来的字。</summary>
+    private void FitLogWindow()
+    {
+        int budget = LogWindow.BudgetChars;
+        if (_logDoc.Length <= budget)
+        {
+            _viewStart = 0;
+            _viewLength = _recvBox.TextLength;
+            UpdateLogScrollBar();
+            return;
+        }
+        if (_autoScrollBox is { Checked: false })
+        {
+            UpdateLogScrollBar();
+            return;
+        }
+        (int start, int length) = LogWindow.Tail(_logDoc, budget);
+        int drop = start - _viewStart;
+        bool boxIsSuffix = _viewStart + _recvBox.TextLength == _logDoc.Length;
+        if (drop > 0 && drop < _recvBox.TextLength && boxIsSuffix)
+        {
+            MutateRecv(() =>
+            {
+                _recvBox.Select(0, drop);
+                _recvBox.SelectedText = "";
+            });
+            _viewStart = start;
+            _viewLength = _recvBox.TextLength;
+            EnsureRecvAtLatest();
+            UpdateLogScrollBar();
+            return;
+        }
+        if (drop == 0 && _recvBox.TextLength == length)
+        {
+            _viewStart = start;
+            _viewLength = length;
+            UpdateLogScrollBar();
+            return;
+        }
+        ShowLogSlice(start, length);
+        if (_autoScrollBox is { Checked: true }) EnsureRecvAtLatest();
+    }
+
+    private void UpdateLogScrollBar()
+    {
+        if (_logScroll is null || _recvBox is null) return;
+        bool virt = _logDoc.Length > LogWindow.BudgetChars && _logDoc.LineCount > 1;
+        _logScroll.Visible = virt;
+        _recvBox.ScrollBars = virt ? RichTextBoxScrollBars.None : RichTextBoxScrollBars.Vertical;
+        _recvBox.Virtualized = virt;
+        if (!virt) return;
+        _logScrollUpdating = true;
+        try
+        {
+            int lines = Math.Max(1, _recvBox.ClientSize.Height / Math.Max(1, _recvBox.Font.Height));
+            _logScroll.LargeChange = Math.Max(1, lines);
+            int max = Math.Max(0, _logDoc.LineCount - 1 + _logScroll.LargeChange - 1);
+            _logScroll.Maximum = max;
+            int line = _logDoc.LineAt(Math.Min(_viewStart, Math.Max(0, _logDoc.Length - 1)));
+            if (line < 0) line = 0;
+            int visibleMax = Math.Max(0, max - _logScroll.LargeChange + 1);
+            _logScroll.Value = Fx.Clamp(line, 0, visibleMax);
+        }
+        finally { _logScrollUpdating = false; }
+    }
+
+    private void OnLogScroll(object? sender, ScrollEventArgs e)
+    {
+        if (_logScrollUpdating || _logScroll is null) return;
+        MoveLogWindowToLine(e.NewValue);
+    }
+
+    private void OnLogWheel(object? sender, int lines)
+    {
+        if (_logScroll is not { Visible: true }) return;
+        int visibleMax = Math.Max(0, _logScroll.Maximum - _logScroll.LargeChange + 1);
+        int value = Fx.Clamp(_logScroll.Value + lines, 0, visibleMax);
+        if (value == _logScroll.Value) return;
+        _logScrollUpdating = true;
+        _logScroll.Value = value;
+        _logScrollUpdating = false;
+        MoveLogWindowToLine(value);
+    }
+
+    private void MoveLogWindowToLine(int line)
+    {
+        if (_logDoc.LineCount == 0) return;
+        if (line < 0) line = 0;
+        if (line >= _logDoc.LineCount) line = _logDoc.LineCount - 1;
+        int start = _logDoc.GetLine(line).Start;
+        (int winStart, int winLen) = LogWindow.Cover(_logDoc, start, LogWindow.BudgetChars);
+        bool atEnd = winStart + winLen >= _logDoc.Length;
+        if (winStart != _viewStart)
+            ShowLogSlice(winStart, winLen);
+        if (atEnd && _autoScrollBox is { Checked: true })
+            EnsureRecvAtLatest();
+    }
+
     // ———————————————————————— 压测钩子（--bench-log） ————————————————————————
 
     internal void PrepareLogBenchmark(bool hex)
@@ -1715,7 +1927,10 @@ public sealed partial class MainForm
         return drain + pump;
     }
 
-    internal int LogTextLengthForBenchmark => _recvBox.TextLength;
+    internal int LogTextLengthForBenchmark => _logDoc.Length;
+    internal string LogDocumentTextForTest => _logDoc.Text;
+    internal int LogDocumentLengthForTest => _logDoc.Length;
+    internal int LogLineCountForTest => _logDoc.LineCount;
     internal bool RecvAtBottomForTest() => RecvAtBottom();
     internal void AppendLogForTest(string text) => AppendRecv(text);
     internal void RenderLogForTest(string text) => RenderLogFromText(text);
@@ -1808,13 +2023,13 @@ public sealed partial class MainForm
     internal string ExportRtfForTest()
     {
         CompletePendingRenderLog();
-        return LogExport.ToRtf(_recvBox.Text, _hexDisplayBox.Checked, _logHighlighter, CurrentLogPalette(), _recvBox.Font);
+        return LogExport.ToRtf(_logDoc.Text, _hexDisplayBox.Checked, _logHighlighter, CurrentLogPalette(), _recvBox.Font);
     }
 
     internal string ExportHtmlForTest()
     {
         CompletePendingRenderLog();
-        return LogExport.ToHtml(_recvBox.Text, _hexDisplayBox.Checked, _logHighlighter, CurrentLogPalette(),
+        return LogExport.ToHtml(_logDoc.Text, _hexDisplayBox.Checked, _logHighlighter, CurrentLogPalette(),
             _recvBox.Font, "sscomRe 日志");
     }
 
@@ -1840,7 +2055,7 @@ public sealed partial class MainForm
         try
         {
             Cursor = Cursors.WaitCursor;
-            string text = _recvBox.Text;
+            string text = _logDoc.Text;
             LogHighlightPalette palette = CurrentLogPalette();
             string content = rtf
                 ? LogExport.ToRtf(text, _hexDisplayBox.Checked, _logHighlighter, palette, _recvBox.Font)

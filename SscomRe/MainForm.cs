@@ -60,7 +60,7 @@ public sealed partial class MainForm : Form
     private CheckBox _rtsBox = null!;
     private CheckBox _dtrBox = null!;
     private Button _moreSettingsButton = null!;
-    private RichTextBox _recvBox = null!;
+    private ThemeRichTextBox _recvBox = null!;
     private Panel _logHost = null!;
     private TextBox _sendBox = null!;
     private Button _sendButton = null!;
@@ -127,6 +127,12 @@ public sealed partial class MainForm : Form
     private int _prewarmBatch = 12;
     private int _loopActiveRow = -1;
     private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 30 };
+    private readonly System.Windows.Forms.Timer _portWatch = new() { Interval = 400 };
+    private string _armedSerialPort = "";
+    private bool _reconnectFailureTold;
+    private bool _serialAwaitingPlug;
+    private int _serialMisses;
+    private bool _portWatchBusy;
     private readonly System.Windows.Forms.Timer _prewarmTimer = new() { Interval = 20 };
     private readonly System.Windows.Forms.Timer _autoSaveTimer = new() { Interval = 400 };
     private readonly Queue<Control> _prewarmQueue = new();
@@ -370,7 +376,7 @@ public sealed partial class MainForm : Form
         get
         {
             Version? version = typeof(MainForm).Assembly.GetName().Version;
-            return version is null ? "1.8.2" : $"{version.Major}.{version.Minor}.{version.Build}";
+            return version is null ? "1.8.3" : $"{version.Major}.{version.Minor}.{version.Build}";
         }
     }
 
@@ -1825,6 +1831,8 @@ public sealed partial class MainForm : Form
         _net.ErrorRaised += msg => Post(() =>
             MessageBox.Show(this, msg, "网络", MessageBoxButtons.OK, MessageBoxIcon.Warning));
         _port.DataReceived += OnPortData;
+        _port.ConnectionLost += OnSerialConnectionLost;
+        _portWatch.Tick += (_, _) => WatchSerialPort();
         _port.ErrorRaised += (en, cn) => Post(() =>
             MessageBox.Show(this, cn, "串口", MessageBoxButtons.OK, MessageBoxIcon.Warning));
         _timerSendBox.CheckedChanged += (_, _) => OnTimerSendChanged();
@@ -1982,6 +1990,7 @@ public sealed partial class MainForm : Form
         }
         if (!_recvBox.IsHandleCreated)
         {
+            _logDoc.Append(text);
             _recvBox.AppendText(text);
             return;
         }
@@ -2173,9 +2182,11 @@ public sealed partial class MainForm : Form
         _styleRangesDirty = false;
         _stylePaintStart = -1;
         _stylePaintEnd = -1;
-        _programmaticTextChanges++;
-        try { _recvBox.Clear(); }
-        finally { _programmaticTextChanges--; }
+        MutateRecv(() => _recvBox.Clear());
+        _logDoc.Clear();
+        _viewStart = 0;
+        _viewLength = 0;
+        UpdateLogScrollBar();
         _receive.Clear();                     // 三个累积串与半字节状态一并清空
         Interlocked.Exchange(ref _sentCount, 0);   // 规格：清除窗口把两个计数清 0
         Interlocked.Exchange(ref _recvCount, 0);
@@ -2261,6 +2272,7 @@ public sealed partial class MainForm : Form
         {
             _port.Close();
             _portOpenIntent = false;
+            DisarmSerialReconnect();
             _mainTrace.Reset();
         }
         else
@@ -2282,6 +2294,11 @@ public sealed partial class MainForm : Form
             _port.DtrWanted = _dtrBox.Checked;
             _port.RtsWanted = _rtsBox.Checked;
             _port.Open(_portCombo.Text);
+            _armedSerialPort = _port.OpenedPortName;
+            _reconnectFailureTold = false;
+            _serialAwaitingPlug = false;
+            _serialMisses = 0;
+            _portWatch.Start();
             // 打开成功后恢复“发送文件/发送”（RTS/DTR 失败分支曾把它们禁用）
             _sendFileButton.Enabled = true;
             _sendButton.Enabled = true;
@@ -2300,6 +2317,122 @@ public sealed partial class MainForm : Form
         string chosen = ComPortService.NormalizePortName(chosenText);
         return chosen.Length > 0 && !string.Equals(opened, chosen, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>掉线后要不要按原来的口重开。用户已经关口、切到网络、或口还开着，都不再开。</summary>
+    internal static bool ShouldReconnectSerial(bool userWantsOpen, NetMode mode, string armedPort, bool alreadyOpen)
+    {
+        if (!userWantsOpen || mode != NetMode.Serial || alreadyOpen) return false;
+        return ComPortService.NormalizePortName(armedPort).Length > 0;
+    }
+
+    /// <summary>打开着的口已经不在系统列表里，就是被拔掉了。空闲时读线程不会报错，只能看列表。</summary>
+    internal static bool SerialPortMissing(string openedName, IEnumerable<string> present)
+    {
+        string wanted = ComPortService.NormalizePortName(openedName);
+        if (wanted.Length == 0) return false;
+        foreach (string port in present)
+            if (ComPortService.NormalizePortName(port) == wanted) return false;
+        return true;
+    }
+
+    private void DisarmSerialReconnect()
+    {
+        _armedSerialPort = "";
+        _reconnectFailureTold = false;
+        _serialAwaitingPlug = false;
+        _serialMisses = 0;
+        _portWatch.Stop();
+    }
+
+    private void OnSerialConnectionLost(string name)
+    {
+        Post(() => HandleSerialLost(name));
+    }
+
+    private void HandleSerialLost(string name)
+    {
+        if (IsDisposed || _netMode != NetMode.Serial || !_portOpenIntent) return;
+        string port = ComPortService.NormalizePortName(name);
+        if (port.Length == 0) port = _armedSerialPort;
+        if (port.Length == 0) return;
+        if (_serialAwaitingPlug &&
+            string.Equals(_armedSerialPort, port, StringComparison.OrdinalIgnoreCase))
+            return;
+        _armedSerialPort = port;
+        _reconnectFailureTold = false;
+        _serialMisses = 0;
+        _serialAwaitingPlug = true;
+        if (_port.IsOpen) _port.Close();
+        _mainTrace.Reset();
+        UpdateStatus();
+        ShowToast(port + " 已断开，插回后自动重开");
+        _portWatch.Start();
+    }
+
+    private void WatchSerialPort()
+    {
+        if (_portWatchBusy || IsDisposed) return;
+        _portWatchBusy = true;
+        try
+        {
+            if (_netMode != NetMode.Serial || !_portOpenIntent)
+            {
+                _portWatch.Stop();
+                return;
+            }
+            if (_port.IsOpen)
+            {
+                string opened = _port.OpenedPortName;
+                if (opened.Length == 0) return;
+                if (!SerialPortMissing(opened, SafePortNames()))
+                {
+                    _serialMisses = 0;
+                    return;
+                }
+                _serialMisses++;
+                if (_serialMisses >= 2)
+                    HandleSerialLost(opened);
+                return;
+            }
+            _serialMisses = 0;
+            if (!ShouldReconnectSerial(true, _netMode, _armedSerialPort, false)) return;
+            if (SerialPortMissing(_armedSerialPort, SafePortNames())) return;
+            _port.BaudIndex = _baudCombo.SelectedIndex;
+            if (_baudCombo.SelectedIndex <= 0) CommitCustomBaud(notify: false);
+            _port.DtrWanted = _dtrBox.Checked;
+            _port.RtsWanted = _rtsBox.Checked;
+            try
+            {
+                _port.Open(_armedSerialPort);
+                _sendFileButton.Enabled = true;
+                _sendButton.Enabled = true;
+                _reconnectFailureTold = false;
+                _serialAwaitingPlug = false;
+                _serialMisses = 0;
+                _portWatch.Start();
+                UpdateStatus();
+                ShowToast(_armedSerialPort + " 已重新打开");
+            }
+            catch (Exception ex)
+            {
+                if (_reconnectFailureTold) return;
+                _reconnectFailureTold = true;
+                ShowToast("重开 " + _armedSerialPort + " 失败：" + ex.Message);
+            }
+        }
+        finally
+        {
+            _portWatchBusy = false;
+        }
+    }
+
+    private static string[] SafePortNames()
+    {
+        try { return SerialPort.GetPortNames(); }
+        catch { return Array.Empty<string>(); }
+    }
+
+    private static bool SerialPortPresent(string name) => !SerialPortMissing(name, SafePortNames());
 
     private bool _portReopenScheduled;
 
@@ -2322,6 +2455,7 @@ public sealed partial class MainForm : Form
     {
         bool wantOpen = _port.IsOpen || _portOpenIntent;
         if (!ShouldReopenSerial(wantOpen, _netMode, _port.OpenedPortName, _portCombo.Text)) return;
+        DisarmSerialReconnect();
         if (_port.IsOpen) _port.Close();
         OpenPort();
         UpdateStatus();
@@ -2797,6 +2931,7 @@ public sealed partial class MainForm : Form
         {
             _port.Close();                       // 网络模式：关串口
             _portOpenIntent = false;
+            DisarmSerialReconnect();
             FillLocalIpCombo();
             UpdateNetworkFieldEnable();
             if (_openImmediatelyItem.Checked && !_loading)    // 加载过程中不连，留给启动后的自动打开
@@ -3503,8 +3638,9 @@ public sealed partial class MainForm : Form
         if (_netMode == NetMode.Serial)
         {
             bool open = _port.IsOpen;
-            string state = open ? " 已打开 " : " 已关闭 ";
-            string portName = open ? _port.OpenedPortName : SelectedSerialPortName();
+            bool waiting = !open && _serialAwaitingPlug && _armedSerialPort.Length > 0;
+            string state = open ? " 已打开 " : waiting ? " 已断开 " : " 已关闭 ";
+            string portName = open ? _port.OpenedPortName : waiting ? _armedSerialPort : SelectedSerialPortName();
             int baud = ComPortService.BaudValueOf(_baudCombo.SelectedIndex, _port.CustomBaud);
             string baudText = _baudCombo.SelectedIndex <= 0 ? baud.ToString() : _baudCombo.Text;
             _connStatus.Text = $"{portName}{state}{baudText}bps,{_port.LineDescription()}";
@@ -3525,8 +3661,8 @@ public sealed partial class MainForm : Form
             }
             if (_logSubLabel is not null)
                 _logSubLabel.Text = $"{baudText}bps · {_port.LineDescription()}";
-            _sideStatusCard?.SetStatus(open, open ? "已打开" : "未打开",
-                $"{baudText} bps · {_port.LineDescription()}");
+            _sideStatusCard?.SetStatus(open, open ? "已打开" : waiting ? "已断开" : "未打开",
+                waiting ? "等待插回" : $"{baudText} bps · {_port.LineDescription()}");
             if (_sideModeLabel is not null) _sideModeLabel.Text = "串口";
         }
         else
@@ -3703,7 +3839,7 @@ public sealed partial class MainForm : Form
 
     private void ShowHighlightRules()
     {
-        string recentLog = _recvBox.Text;
+        string recentLog = _logDoc.Text;
         if (recentLog.Length > 12000) recentLog = recentLog.Substring(recentLog.Length - 12000);
         List<LogHighlightRule>? next = HighlightRulesDialog.Show(
             this, _highlightRules, Theme.IsLight, recentLog);

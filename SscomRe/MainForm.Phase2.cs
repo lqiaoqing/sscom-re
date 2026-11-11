@@ -742,7 +742,16 @@ public sealed partial class MainForm
 
         var recvHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = Theme.Border };
         _logHost = recvHost;
+        _logScroll = new VScrollBar
+        {
+            Dock = DockStyle.Right,
+            Visible = false,
+            Width = SystemInformation.VerticalScrollBarWidth,
+        };
+        _logScroll.Scroll += OnLogScroll;
+        _recvBox.WheelLines += OnLogWheel;
         recvHost.Controls.Add(_recvBox);
+        recvHost.Controls.Add(_logScroll);
         center.Controls.Add(logBar, 0, 0);
         center.Controls.Add(recvHost, 0, 1);
         center.Controls.Add(composer, 0, 2);
@@ -1903,6 +1912,9 @@ public sealed partial class MainForm
         const int SC_MINIMIZE = 0xF020;
         if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_MINIMIZE && MainTraceWindow.Stowing)
             return;
+        const int WM_DEVICECHANGE = 0x0219;
+        if (m.Msg == WM_DEVICECHANGE && IsHandleCreated && !IsDisposed && _portWatch.Enabled)
+            BeginInvoke(new Action(WatchSerialPort));
         const int WM_ACTIVATEAPP = 0x001C;
         if (m.Msg == WM_ACTIVATEAPP && m.WParam == IntPtr.Zero)
         {

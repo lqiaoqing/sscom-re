@@ -51,6 +51,7 @@ internal static class SelfTest
             logLines[2].Spans[logLines[2].Spans.Count - 1].Kind.ToString(), "Data");
         CheckText("日志去元数据", LogFormatter.StripMeta("[22:31:05.128]收←◆AT\nOK"), "AT\nOK");
         CheckText("日志 HEX 片段", LogFormatter.Parse("D6 D0", true)[0].Spans[0].Kind.ToString(), "Hex");
+        CheckLogDocument();
 
         // —— 校验算法（1..7 的已知向量，"123456789"） ——
         var ascii = Encoding.ASCII.GetBytes("123456789");
@@ -440,6 +441,15 @@ internal static class SelfTest
             CheckText("失败后仍想开", MainForm.ShouldReopenSerial(true, NetMode.Serial, "", "COM4") ? "yes" : "no", "yes");
             CheckText("网络模式不重开串口", MainForm.ShouldReopenSerial(true, NetMode.TcpClient, "COM3", "COM4") ? "yes" : "no", "no");
             CheckText("空端口不重开", MainForm.ShouldReopenSerial(true, NetMode.Serial, "COM3", "TCPClient") ? "yes" : "no", "no");
+            CheckText("掉线后重开原口", MainForm.ShouldReconnectSerial(true, NetMode.Serial, "COM3", false) ? "yes" : "no", "yes");
+            CheckText("关掉后不重开", MainForm.ShouldReconnectSerial(false, NetMode.Serial, "COM3", false) ? "yes" : "no", "no");
+            CheckText("网络模式不重开掉线口", MainForm.ShouldReconnectSerial(true, NetMode.TcpClient, "COM3", false) ? "yes" : "no", "no");
+            CheckText("口还开着不重开", MainForm.ShouldReconnectSerial(true, NetMode.Serial, "COM3", true) ? "yes" : "no", "no");
+            CheckText("没有记下端口不重开", MainForm.ShouldReconnectSerial(true, NetMode.Serial, "", false) ? "yes" : "no", "no");
+            CheckText("列表里没有这个口算拔掉", MainForm.SerialPortMissing("COM3", new[] { "COM4", "COM5" }) ? "yes" : "no", "yes");
+            CheckText("列表里还有这个口不算拔掉", MainForm.SerialPortMissing("COM3", new[] { "COM03" }) ? "yes" : "no", "no");
+            CheckText("拔出算掉线", ComPortService.IsDisconnect(new IOException("device")) ? "yes" : "no", "yes");
+            CheckText("普通错误不算掉线", ComPortService.IsDisconnect(new FormatException()) ? "yes" : "no", "no");
             CheckText("端口显示带描述", ComPortService.FormatPortChoice("COM38", "USB 串行设备"), "COM38 · USB 串行设备");
             CheckText("端口显示无描述", ComPortService.FormatPortChoice("COM38", ""), "COM38");
             CheckText("描述文本还原端口", ComPortService.NormalizePortName("COM38 · USB 串行设备"), "COM38");
@@ -1310,7 +1320,9 @@ internal static class SelfTest
                 CheckText("分块重画进入排队", form.RenderLogBusyForTest ? "yes" : "no", "yes");
                 form.CompletePendingRenderLogForTest();
                 CheckText("分块重画可同步收尾", form.RenderLogBusyForTest ? "yes" : "no", "no");
-                CheckText("同步收尾后内容完整", form.LogTextLengthForBenchmark.ToString(), chunkText.Length.ToString());
+                CheckText("同步收尾后内容完整", form.LogDocumentLengthForTest.ToString(), chunkText.Length.ToString());
+                CheckText("长日志窗口只留末尾",
+                    recv.TextLength == LogWindow.BudgetChars && form.LogDocumentTextForTest.EndsWith(recv.Text) ? "yes" : "no", "yes");
                 form.RenderLogForTest("");
                 Application.DoEvents();
 
@@ -1401,14 +1413,17 @@ internal static class SelfTest
 
                 form.SetDisplayPausedForTest(true);
                 int frozenBig = recv.TextLength;
+                int frozenDoc = form.LogDocumentLengthForTest;
                 form.AppendLogForTest(new string('Q', 70_000));
                 CheckText("大段停止显示不进窗口", recv.TextLength.ToString(), frozenBig.ToString());
                 form.SetDisplayPausedForTest(false);
                 CheckText("大段恢复走分块补画", form.RenderLogBusyForTest ? "yes" : "no", "yes");
                 form.CompletePendingRenderLogForTest();
                 Application.DoEvents();
-                CheckText("大段恢复后长度增加", recv.TextLength == frozenBig + 70_000 ? "yes" : "no", "yes");
-                CheckText("大段恢复后旧内容还在", recv.Text.Contains(anchor) ? "yes" : "no", "yes");
+                CheckText("大段恢复后长度增加", form.LogDocumentLengthForTest == frozenDoc + 70_000 ? "yes" : "no", "yes");
+                CheckText("大段恢复后旧内容还在", form.LogDocumentTextForTest.Contains(anchor) ? "yes" : "no", "yes");
+                CheckText("大段恢复后窗口是末尾",
+                    recv.TextLength <= LogWindow.BudgetChars && form.LogDocumentTextForTest.EndsWith(recv.Text) ? "yes" : "no", "yes");
 
                 const string visible = "VISIBLE-MARKER-9f3c";
                 form.AppendLogForTest(visible);
@@ -1446,16 +1461,18 @@ internal static class SelfTest
                     form.SimulateIncomingForTest(Encoding.ASCII.GetBytes(new string('A', 150_000)));
                     form.CompletePendingRenderLogForTest();
                     Application.DoEvents();
-                    CheckText("截断保留窗口 100K", recv.TextLength == 100_000 ? "yes" : "no", "yes");
+                    CheckText("截断保留全文 100K", form.LogDocumentLengthForTest.ToString(), "100000");
                     form.SimulateIncomingForTest(Encoding.ASCII.GetBytes(new string('B', 30_000)));
                     form.CompletePendingRenderLogForTest();
                     Application.DoEvents();
-                    CheckText("截断后长度正确", recv.TextLength.ToString(), "100000");
-                    CheckText("截断头部是旧数据", recv.Text.StartsWith("A") ? "yes" : "no", "yes");
-                    CheckText("截断尾部是新数据", recv.Text.EndsWith("B") ? "yes" : "no", "yes");
+                    CheckText("截断后长度正确", form.LogDocumentLengthForTest.ToString(), "100000");
+                    CheckText("截断头部是旧数据", form.LogDocumentTextForTest.StartsWith("A") ? "yes" : "no", "yes");
+                    CheckText("截断尾部是新数据", form.LogDocumentTextForTest.EndsWith("B") ? "yes" : "no", "yes");
                     int bCount = 0;
-                    foreach (char c in recv.Text) if (c == 'B') bCount++;
+                    foreach (char c in form.LogDocumentTextForTest) if (c == 'B') bCount++;
                     CheckText("截断段不重复", bCount.ToString(), "30000");
+                    CheckText("截断后窗口是全文末尾",
+                        recv.TextLength <= LogWindow.BudgetChars && form.LogDocumentTextForTest.EndsWith(recv.Text) ? "yes" : "no", "yes");
                     form.SearchForTest("B");
                     CheckText("截断后搜索可用", form.SearchMarkCountForTest > 0 ? "yes" : "no", "yes");
                     form.ClearSearchForTest();
@@ -1472,6 +1489,8 @@ internal static class SelfTest
                 form.AppendLogForTest("alpha MARKWORD beta MARKWORD\r\n");
                 form.CompletePendingRenderLogForTest();
                 Application.DoEvents();
+                CheckText("行存储与窗口一致", form.LogDocumentTextForTest == recv.Text ? "yes" : "no", "yes");
+                CheckText("行存储长度", form.LogDocumentLengthForTest.ToString(), recv.TextLength.ToString());
                 int first = recv.Text.IndexOf("MARKWORD", StringComparison.Ordinal);
                 int second = first < 0 ? -1 : recv.Text.IndexOf("MARKWORD", first + 8, StringComparison.Ordinal);
                 CheckText("日志里有重复词", first >= 0 && second > first ? "yes" : "no", "yes");
@@ -1506,11 +1525,30 @@ internal static class SelfTest
                 CheckText("双击取消后恢复", afterDouble == original ? "yes" : "no", "yes");
 
                 int beforeEdit = recv.TextLength;
+                CheckText("追加的打印不可撤销", recv.CanUndo ? "yes" : "no", "no");
                 recv.Select(recv.TextLength, 0);
                 recv.SelectedText = "Z";
                 CheckText("显示栏编辑可撤销", recv.CanUndo ? "yes" : "no", "yes");
+                CheckText("编辑后行存储跟随", form.LogDocumentTextForTest == recv.Text ? "yes" : "no", "yes");
                 recv.Undo();
                 CheckText("Ctrl+Z 撤回编辑", recv.TextLength == beforeEdit ? "yes" : "no", "yes");
+                CheckText("撤销后行存储跟随", form.LogDocumentTextForTest == recv.Text ? "yes" : "no", "yes");
+                string frozenPrint = recv.Text;
+                recv.Undo();
+                CheckText("继续撤销不删打印", !recv.CanUndo && recv.Text == frozenPrint ? "yes" : "no", "yes");
+
+                recv.Select(recv.TextLength, 0);
+                recv.SelectedText = "UNDOMARK";
+                form.AppendLogForTest("KEEPLINE\r\n");
+                form.CompletePendingRenderLogForTest();
+                CheckText("追加后手改仍可撤销", recv.CanUndo ? "yes" : "no", "yes");
+                recv.Undo();
+                CheckText("撤销只去掉手改保留后续打印",
+                    !recv.Text.Contains("UNDOMARK") && recv.Text.Contains("KEEPLINE") ? "yes" : "no", "yes");
+                recv.Redo();
+                CheckText("Ctrl+Y 恢复手改", recv.Text.Contains("UNDOMARK") && recv.Text.Contains("KEEPLINE") ? "yes" : "no", "yes");
+                recv.Undo();
+                CheckText("撤销后行存储仍一致", form.LogDocumentTextForTest == recv.Text ? "yes" : "no", "yes");
 
                 form.SearchForTest("HIST-A");
                 form.SearchForTest("HIST-B");
@@ -1888,6 +1926,8 @@ internal static class SelfTest
                 CheckText("界面可启动 HTML 记录", form.HtmlCaptureActiveForTest ? "yes" : "no", "yes");
                 form.AppendLogForTest("[10:00:00.000]收←◆ UI-CAP-123 <x>");
                 Application.DoEvents();
+                CheckText("着色追加后行存储一致",
+                    recv is not null && form.LogDocumentTextForTest == recv.Text ? "yes" : "no", "yes");
                 form.StopHtmlCaptureForTest();
                 Application.DoEvents();
                 string[] uiParts = Directory.GetFiles(uiCaptureDir, "*.html");
@@ -2122,6 +2162,61 @@ internal static class SelfTest
             foreach (var nested in AllControls(child))
                 yield return nested;
         }
+    }
+
+    private static void CheckLogDocument()
+    {
+        var doc = new LogDocument();
+        CheckText("行存储空文档", doc.Length + "," + doc.LineCount, "0,0");
+        doc.Append("hel");
+        doc.Append("lo");
+        CheckText("行存储半行拼接", doc.Text, "hello");
+        CheckText("行存储半行只有一行", doc.LineCount.ToString(), "1");
+
+        doc.Clear();
+        doc.Append("a\r\nb");
+        CheckText("行存储 CRLF", doc.Text, "a\nb");
+        CheckText("行存储 CRLF 长度", doc.Length.ToString(), "3");
+        doc.Clear();
+        doc.Append("a\rb");
+        CheckText("行存储单独 CR", doc.Text, "a\nb");
+
+        doc.Clear();
+        doc.Append("ab\n");
+        CheckText("行存储行尾换行", doc.LineCount + ":" + doc.Length, "2:3");
+        CheckText("行存储换行属于上一行", doc.LineAt(2).ToString(), "0");
+        CheckText("行存储末尾在下一行", doc.LineAt(3).ToString(), "1");
+        CheckText("行存储空行起点", doc.GetLine(1).Start.ToString(), "3");
+
+        doc.Clear();
+        doc.Append("ab\ncd");
+        CheckText("行存储第一行", doc.GetLine(0).Text, "ab");
+        CheckText("行存储跨行切片", doc.Slice(1, 3), "b\nc");
+        CheckText("行存储行号", doc.LineAt(0) + "," + doc.LineAt(3), "0,1");
+        CheckText("行存储第二行起点", doc.GetLine(1).Start.ToString(), "3");
+
+        doc.Replace("Z\r\n");
+        CheckText("行存储替换", doc.Text, "Z\n");
+        doc.Clear();
+        CheckText("行存储清空", doc.Length + "," + doc.LineCount, "0,0");
+
+        doc.Append("a\n\nb");
+        CheckText("行存储连续换行", doc.LineCount + ":" + doc.Text, "3:a\n\nb");
+        CheckText("行存储文本长度", doc.Text.Length.ToString(), doc.Length.ToString());
+
+        doc.Clear();
+        for (int i = 0; i < 1000; i++) doc.Append("x");
+        CheckText("行存储长行多次追加", doc.Length + "," + doc.LineCount + "," + doc.Text.Length, "1000,1,1000");
+
+        doc.Clear();
+        doc.Append(new string('A', 100) + "\n" + new string('B', 100));
+        (int tailStart, int tailLen) = LogWindow.Tail(doc, 80);
+        string tail = doc.Slice(tailStart, tailLen);
+        CheckText("窗口取末尾", tailLen <= 80 && tail.Length > 0 && tail[tail.Length - 1] == 'B' && doc.Text.EndsWith(tail) ? "yes" : "no", "yes");
+        (int coverStart, int coverLen) = LogWindow.Cover(doc, 0, 80);
+        CheckText("窗口盖住开头", coverStart == 0 && coverLen <= 80 ? "yes" : "no", "yes");
+        doc.ReplaceRange(0, 1, "Z");
+        CheckText("行存储替换一段", doc.Text.StartsWith("Z") ? "yes" : "no", "yes");
     }
 
     private static void CheckText(string name, string got, string expected)

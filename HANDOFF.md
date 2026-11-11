@@ -1,8 +1,8 @@
 # 交接文档：sscomRe（串口/网络数据调试器 定制版）
 
 > 行为规格的唯一依据是 [`sscom5.13.1-rewrite-spec.md`](sscom5.13.1-rewrite-spec.md)；本文件只做工程索引、架构约定和已知取舍。
-> 当前版本 **v1.8.2**（2026-11-09 归档）。2026-11-09 把搜索/标记改为视口限域上色 + 命中缓存，消除秒级卡顿；一并归档 11-03/11-06 工作区的查找历史、颜色标记、显示栏撤销和 Trace 滑条等改动（UI-16–UI-21）。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
-> 当前状态（2026-11-09）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 搜索历史写入 `N1103`。`--selftest` **580/580** 通过。原程序、镜像和反编译源码未纳入版本库。
+> 当前版本 **v1.8.3**（2026-11-11 归档）。日志按行存储，长日志只画末尾一段；显示栏撤销不再删打印；串口拔掉后按原口重开。v1.8.2 是搜索/标记视口限域上色。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前状态（2026-11-11）：**M1–M9 全部实现；UI-1 至 UI-21 已落地。** 日志正文在 `LogDocument`。超过 4.8 万字符时接收框只画末尾一段，往上翻再换出前面的行。串口掉线后按原口重开。`--selftest` **625/625** 通过。原程序、镜像和反编译源码未纳入版本库。
 
 ---
 
@@ -44,6 +44,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
   MainForm.Log.cs       日志分色追加、搜索/暂停/复制、速率/缓冲
   MainForm.Capture.cs    持续 HTML 记录启动/停止、目录与分卷设置、状态
   LogFormatter.cs       日志文本 → 着色片段（纯逻辑）
+  LogDocument.cs        接收日志按行存储；字符位置与接收框 Text 一致
   ThemeRichTextBox.cs   接收日志富文本框（原生滚动条跟随主题）
   Theme.cs              主题 token、DPI 尺寸、DWM、菜单/状态栏渲染、递归兜底
   ThemeButton.cs        自绘按钮与按文字映射的矢量图标
@@ -77,7 +78,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
   MainForm.MainTrace.cs 主日志菜单、数据入口门控、窗口生命周期
   MainTraceHarness.cs   --mt-parse / --mt-ui 离线回放与截图
   CommandPalette.cs     Ctrl+K 已保存命令面板
-  SelfTest.cs           --selftest 用例（当前 580 项）
+  SelfTest.cs           --selftest 用例（当前 623 项）
   LogBenchmark.cs       --bench-log 日志吞吐压测
   MarkBenchmark.cs      --bench-mark 搜索/标记/滚动维护耗时压测
 ```
@@ -112,7 +113,7 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 **验证口径：**
 
 - `dotnet build -c Release` → 0 警告 0 错误
-- `sscomRe_v1.8.2.exe --selftest` → `pass=580 fail=0`
+- `sscomRe_v1.8.3.exe --selftest` → `pass=625 fail=0`
 - 启动冒烟 ≥5 秒无 `crash.log`
 - 本次环境有 COM38/COM39，只做了接收、换口和侧栏伸缩冒烟；DTR/RTS、发送文件、定时发送与真实网口仍需在目标硬件复验
 
@@ -123,24 +124,24 @@ SscomRe/                     工程（.NET Framework 4.8 WinForms）
 ```bash
 cd SscomRe
 dotnet build -c Release
-# 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.2.exe（csproj 固定 OutputPath + AssemblyName）
+# 输出固定为 SscomRe/bin/net48/sscomRe_v1.8.3.exe（csproj 固定 OutputPath + AssemblyName）
 
 cd bin/net48
-./sscomRe_v1.8.2.exe --selftest          # 必须 pass=580 fail=0
-./sscomRe_v1.8.2.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
-./sscomRe_v1.8.2.exe --bench-mark 1000000 # 可选：搜索/标记/滚动维护耗时，见 CHANGELOG 2026-11-09
+./sscomRe_v1.8.3.exe --selftest          # 必须 pass=625 fail=0
+./sscomRe_v1.8.3.exe --bench-log 2 30    # 可选：日志吞吐压测，见 §5.5
+./sscomRe_v1.8.3.exe --bench-mark 1000000 # 可选：搜索/标记/滚动维护耗时，见 CHANGELOG 2026-11-09
 
 # 冒烟：跑 ≥5 秒，检查没崩
 rm -f crash.log
-(./sscomRe_v1.8.2.exe &) && sleep 5
+(./sscomRe_v1.8.3.exe &) && sleep 5
 ls crash.log && echo "崩了，看日志" || echo "正常"
-taskkill //IM sscomRe_v1.8.2.exe //F
+taskkill //IM sscomRe_v1.8.3.exe //F
 ```
 
 **约定：**
 
 - `sscomRe.ini` 按**当前工作目录**读写；自检和冒烟务必在 `bin/net48` 下启动。自检会自动备份/恢复现有 ini，避免测试字体、模式、窗口几何污染用户配置。
-- 不要杀用户正在用的窗口；编译报 `MSB3027/文件被锁定` 说明 `bin/net48/sscomRe_v1.8.2.exe` 正在运行，先关闭再编译，不要用 `-o` 另开目录。
+- 不要杀用户正在用的窗口；编译报 `MSB3027/文件被锁定` 说明 `bin/net48/sscomRe_v1.8.3.exe` 正在运行，先关闭再编译，不要用 `-o` 另开目录。
 - 任何未处理异常都会写 exe 同目录的 `crash.log`，先看它。
 - 新增逻辑尽量抽成**纯类**（如 `Checksums`、`TerminalInput`、`MultiSendPlanner`）并在 `--selftest` 加用例；网络类可写本机回环测试。
 - 每次改动跑：build → selftest → 5 秒冒烟，三步都过再汇报。
@@ -247,9 +248,9 @@ taskkill //IM sscomRe_v1.8.2.exe //F
 - 分色：`LogFormatter.Parse` 把文本拆成 Timestamp/Rx/Tx/Data/Hex；`AppendFormatted` 用 `SelectionColor/SelectionBackColor` 逐段追加。TX 行暖底来自 `Theme.TxWash`；错误/警告等关键字颜色**只由高亮规则产生**，日志层没有内置错误着色，关闭规则即恢复普通文字。
 - 重画：主题/字体/颜色变化用 `RenderLogAll()`，它基于**当前可见文本**重解析，因此发送回显和终端本地输入也会保留；切换 HEX/文本显示用 `RenderLogBuffer()`，基于 `_receive.HexText/TextAccum`。不要用 `_receive` 缓冲去重画主题，否则会丢发送回显。
 - 滚动：`_autoFollow` 为真且原来在底部时跟随；暂停/向上翻看时保持原选择/滚动位置。`RecvAtBottom` 用最后一个字符的 `GetPositionFromCharIndex().Y` 是否在客户区内判断，**不要用 `GetScrollInfo` 的 nMax/nPage**（不同 RichEdit 版本会差一行，导致日志永远不跟随）。`EM_GETSCROLLPOS`/`EM_SETSCROLLPOS` 兼容 RichTextBox。
-- 搜索：`SearchNext` 走 `EnsureSearchHits` 命中缓存（`_searchHits`），关键字/规则不变且文本只追加时增量补扫尾部，不每次整篇读 Text 重扫；整篇重扫只在首次、换关键字/规则、重画或手工编辑后。框内 `_searchCount` 显示「第几处/总数」；Enter 下一处，Shift+Enter 上一处，▲/▼ 相同，跳转只移动选区 + `MaintainPaintedMarks` 补涂可见范围。**上色是视口限域的**：`MaintainSearchPaint` 只涂 `PaintSpan()`（视口上下各一屏），滚出的按记录原色恢复，涂色集合有界；`ThemeRichTextBox` 的 WndProc 在 WM_VSCROLL/滚轮/翻页键后发 `ViewChanged`，`ScheduleMarkMaintenance` BeginInvoke 合并触发。显式搜索用 `Theme.SearchHighlight`，看到哪里涂到哪里，不再有 8000 处一次性涂色；`ClearSearchHighlight` 只恢复已涂的几十到几百处，并丢弃命中缓存（否则改关键字/清空后一滚动又按旧命中涂回去）。Ctrl+F 只把选中文字放进搜索框。双击 `HighlightLiteral` 用 `EM_GETTEXTRANGE` 只取可见段文本（不整篇读 Text），扫视口上下各一屏最多 80 处，一次涂完不参与滚动维护；再单击或 Esc 清掉这层，不能清掉颜色标记。搜索框右侧 `_searchDrop` 拉出最近 15 条，记在 `N1103`，重启还在。空记录只 toast。规则浮层、全词、暂停内容不参与搜索、窄窗隐藏，仍按 2026-11-03 的约定。
+- 搜索：正文在 `LogDocument`，不从 `_recvBox.Text` 整篇读取。`SearchNext` 走 `EnsureSearchHits` 命中缓存（`_searchHits`），关键字/规则不变且文本只追加时增量补扫尾部，不每次整篇重扫；整篇重扫只在首次、换关键字/规则、重画或手工编辑后。框内 `_searchCount` 显示「第几处/总数」；Enter 下一处，Shift+Enter 上一处，▲/▼ 相同，跳转只移动选区 + `MaintainPaintedMarks` 补涂可见范围。**上色是视口限域的**：`MaintainSearchPaint` 只涂 `PaintSpan()`（视口上下各一屏），滚出的按记录原色恢复，涂色集合有界；`ThemeRichTextBox` 的 WndProc 在 WM_VSCROLL/滚轮/翻页键后发 `ViewChanged`，`ScheduleMarkMaintenance` BeginInvoke 合并触发。显式搜索用 `Theme.SearchHighlight`，看到哪里涂到哪里，不再有 8000 处一次性涂色；`ClearSearchHighlight` 只恢复已涂的几十到几百处，并丢弃命中缓存（否则改关键字/清空后一滚动又按旧命中涂回去）。Ctrl+F 只把选中文字放进搜索框。双击 `HighlightLiteral` 用 `EM_GETTEXTRANGE` 只取可见段文本（不整篇读 Text），扫视口上下各一屏最多 80 处，一次涂完不参与滚动维护；再单击或 Esc 清掉这层，不能清掉颜色标记。搜索框右侧 `_searchDrop` 拉出最近 15 条，记在 `N1103`，重启还在。空记录只 toast。规则浮层、全词、暂停内容不参与搜索、窄窗隐藏，仍按 2026-11-03 的约定。
 - 涂色底层：`GetRecvRangeBack`/`SetRecvRangeBack` 直发 EM_EXSETSEL + EM_GETCHARFORMAT/EM_SETCHARFORMAT（CHARFORMAT2 必须 cbSize=116、CharSet.Unicode；消息号是 **0x0400**+n，不是 0x0040+n）。自动底色与 WinForms `SelectionBackColor` 同口径读作控件底色。**EM_SETCHARFORMAT 会触发 TextChanged**，所以这两个助手里 `_programmaticTextChanges++`；`OnRecvTextChanged` 只在该计数为 0 时把命中缓存和标记范围判为失效（用户敲字/撤销/粘贴）。追加/清屏/重画的文本改动也包在这个计数里。读色测试钩子必须是纯读，不能在读取前补涂，否则会把刚清掉的命中又从缓存涂回来。
-- 复制和标记：右键有撤销、重做、复制、复制纯数据、全选、清除窗口、标记全部、标记此处、清除标记。`ThemeRichTextBox` 的撤销上限是 40 步（`EM_SETUNDOLIMIT`），不再设成 0。颜色标记以 `_styleOps` 为回放依据，`RebuildStyleRanges` 一次读文本重算排序去重的范围表（同范围留最后一次样式），`MaintainStylePaint` 同样只涂视口附近；同范围换色保留最初原色直接盖新色。单击、Esc 和取消搜索之后已涂标记仍在；`ClearStyleMarks` 反序恢复已涂范围并同时去掉双击高亮，原色若已是标记色则改回日志底色并立刻重画。「清除窗口」连标记操作和搜索缓存一起清。`LogFormatter.StripMeta` 仍是纯逻辑。
+- 复制和标记：右键有撤销、重做、复制、复制纯数据、全选、清除窗口、标记全部、标记此处、清除标记。`ThemeRichTextBox` 的撤销上限是 40 步（`EM_SETUNDOLIMIT`），不再设成 0。程序追加、清屏、重画和涂色通过 `ITextDocument.Undo(tomSuspend)` 暂停记栈，连续 Ctrl+Z 不会删掉已经打出来的行；手改、粘贴、删除仍可撤销，之后新到的日志也不把这次手改从栈里清掉。颜色标记以 `_styleOps` 为回放依据，`RebuildStyleRanges` 一次读文本重算排序去重的范围表（同范围留最后一次样式），`MaintainStylePaint` 同样只涂视口附近；同范围换色保留最初原色直接盖新色。单击、Esc 和取消搜索之后已涂标记仍在；`ClearStyleMarks` 反序恢复已涂范围并同时去掉双击高亮，原色若已是标记色则改回日志底色并立刻重画。「清除窗口」连标记操作和搜索缓存一起清。`LogFormatter.StripMeta` 仍是纯逻辑。
 - 速率：`_rateTimer` 每 500ms 用 S/R 计数差算 B/s，状态栏显示行内 RX/TX 文本速率和缓冲占用（用户已要求移除 RX 曲线）。`OnMainFormClosing` 必须停表。
 - 窄窗：`UpdateLogHeaderResponsive` 在中心宽度 <620 时隐藏搜索框、上下箭头和「规则」，<420 时隐藏日志副标题；Trace 收纳位子不跟着藏。右抽屉仍由用户手动展开。
 - 删除旧底栏后不要再把 `_settingsRow` 放回 `_rootLayout`；composer 只属于中心工作区。

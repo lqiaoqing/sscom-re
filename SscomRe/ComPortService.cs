@@ -172,6 +172,11 @@ public sealed class ComPortService : IDisposable
     /// <summary>打开 / 设置失败等错误信息（英文 / 中文两条，交给界面选语言展示）。</summary>
     public event Action<string, string>? ErrorRaised;
 
+    /// <summary>串口掉线。参数是掉线前的端口名。同一次掉线只通知一次。</summary>
+    public event Action<string>? ConnectionLost;
+
+    private int _lossRaised;
+
     /// <summary>
     /// 端口名变换：含大小写敏感的 "COM" 时取后随整数（atoi 语义，遇非数字停止，无数字按 0），
     /// 拼回 "COM" + 十进制；不含则返回空串。
@@ -321,7 +326,12 @@ public sealed class ComPortService : IDisposable
 
         _port = sp;
         OpenedPortName = name;
+        _lossRaised = 0;
     }
+
+    /// <summary>读或写失败，并且像是线被拔掉，而不是波特率设错那种可恢复错误。</summary>
+    internal static bool IsDisconnect(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or InvalidOperationException;
 
     private void OnDataReceived(object sender, SerialDataReceivedEventArgs e)
     {
@@ -343,8 +353,20 @@ public sealed class ComPortService : IDisposable
         {
             // 换口时 Close 会先清 _port；旧端口的读异常不要再弹框打断后续切换。
             if (!ReferenceEquals(_port, sp)) return;
-            ErrorRaised?.Invoke(ex.Message, ex.Message);
+            NoteDisconnect(sp, ex);
         }
+    }
+
+    private void NoteDisconnect(SerialPort sp, Exception ex)
+    {
+        if (!ReferenceEquals(_port, sp)) return;
+        if (IsDisconnect(ex))
+        {
+            if (Interlocked.Exchange(ref _lossRaised, 1) != 0) return;
+            ConnectionLost?.Invoke(OpenedPortName);
+            return;
+        }
+        ErrorRaised?.Invoke(ex.Message, ex.Message);
     }
 
     public void Close()
@@ -352,6 +374,7 @@ public sealed class ComPortService : IDisposable
         var sp = _port;
         _port = null;
         OpenedPortName = "";
+        _lossRaised = 0;
         if (sp == null) return;
         try { sp.DataReceived -= OnDataReceived; } catch { /* ignore */ }
         try { if (sp.IsOpen) sp.Close(); } catch { /* ignore */ }
@@ -375,7 +398,14 @@ public sealed class ComPortService : IDisposable
     {
         var sp = _port;
         if (sp is not { IsOpen: true } || data.Length == 0) return;
-        sp.Write(data, 0, data.Length);
+        try
+        {
+            sp.Write(data, 0, data.Length);
+        }
+        catch (Exception ex)
+        {
+            NoteDisconnect(sp, ex);
+        }
     }
 
     /// <summary>读取 CTS/DSR/RLSD（调制解调器状态）；未打开或读取失败返回 null。</summary>
