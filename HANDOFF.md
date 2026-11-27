@@ -140,6 +140,7 @@ taskkill //IM sscomRe_v1.8.4.exe //F
 
 **约定：**
 
+- 每个新版本的 EXE、配套配置和 ZIP 必须交付到 `SscomRe/bin/net48`。交付前按 [README 的发布要求](README.md#发布) 核对文件和版本。
 - `sscomRe.ini` 按**当前工作目录**读写；自检和冒烟务必在 `bin/net48` 下启动。自检会自动备份/恢复现有 ini，避免测试字体、模式、窗口几何污染用户配置。
 - 不要杀用户正在用的窗口；编译报 `MSB3027/文件被锁定` 说明 `bin/net48/sscomRe_v1.8.4.exe` 正在运行，先关闭再编译，不要用 `-o` 另开目录。
 - 任何未处理异常都会写 exe 同目录的 `crash.log`，先看它。

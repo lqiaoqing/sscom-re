@@ -169,8 +169,8 @@ public sealed partial class MainForm
         if (_sidePanel is null) return;
         bool collapsed = _sideCollapsed;
         bool freezeLog = _recvBox is { IsHandleCreated: true };
-        bool followBottom = freezeLog && _autoScrollBox.Checked;
-        Point scroll = freezeLog ? GetRecvScroll() : Point.Empty;
+        bool followBottom = freezeLog && ShouldFollowRecv;
+        RecvViewport? scroll = freezeLog ? CaptureRecvViewport() : null;
         if (freezeLog) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         bool drawerOpen = _split is { Panel2Collapsed: false };
 
@@ -213,7 +213,7 @@ public sealed partial class MainForm
                 }
                 else
                 {
-                    SetRecvScroll(scroll);
+                    RestoreRecvViewport(scroll);
                 }
             }
         }

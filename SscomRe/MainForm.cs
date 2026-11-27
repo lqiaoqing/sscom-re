@@ -118,6 +118,7 @@ public sealed partial class MainForm : Form
     private volatile bool _snapRecvToFile;
     private int _snapTimeoutMs = 20;
     private readonly object _displayLock = new();
+    private int _displayGeneration;
     private readonly System.Text.StringBuilder _pendingDisplay = new();
     private string? _pendingReplace;
     private bool _drainScheduled;
@@ -348,7 +349,8 @@ public sealed partial class MainForm : Form
             LockPauseButtonWidth();
             ScheduleScrollRecvToLatest();
         };
-        Activated += (_, _) => ScheduleScrollRecvToLatest();
+        Deactivate += (_, _) => _backgroundRecvView = ShouldFollowRecv ? null : CaptureRecvViewport();
+        Activated += (_, _) => RestoreRecvOnActivation();
         Move += (_, _) =>
         {
             HideToast();
@@ -376,7 +378,7 @@ public sealed partial class MainForm : Form
         get
         {
             Version? version = typeof(MainForm).Assembly.GetName().Version;
-            return version is null ? "1.8.4" : $"{version.Major}.{version.Minor}.{version.Build}";
+            return version is null ? "1.8.6" : $"{version.Major}.{version.Minor}.{version.Build}";
         }
     }
 
@@ -1863,22 +1865,28 @@ public sealed partial class MainForm : Form
         if (_snapRecvToFile && _recvFileName.Length > 0)
             AppendRecvFile(_recvFileName, data);
 
-        Interlocked.Add(ref _recvCount, data.Length);
-
-        // 只用快照字段，不在接收线程里读控件
-        string segment = _receive.Process(data, _snapHexDisplay, _snapTimestamp,
-            _snapTimeoutMs, out string? memoReplace);
+        int generation;
+        string segment;
+        string? memoReplace;
+        lock (_displayLock)
+        {
+            generation = _displayGeneration;
+            Interlocked.Add(ref _recvCount, data.Length);
+            segment = _receive.Process(data, _snapHexDisplay, _snapTimestamp,
+                _snapTimeoutMs, out memoReplace);
+        }
         if (_snapGnss) _nmea.Push(data);
         if (_mainTraceEnabled) _mainTrace.Push(data);
-        EnqueueDisplay(segment, memoReplace);
+        EnqueueDisplay(segment, memoReplace, generation);
     }
 
     /// <summary>把显示段投进待显示队列；同一轮只安排一次界面刷新，多段合并成一次追加。</summary>
-    private void EnqueueDisplay(string segment, string? memoReplace)
+    private void EnqueueDisplay(string segment, string? memoReplace, int? generation = null)
     {
         bool needSchedule;
         lock (_displayLock)
         {
+            if (generation.HasValue && generation.Value != _displayGeneration) return;
             if (memoReplace is not null)
             {
                 _pendingReplace = memoReplace;      // 截断重画优先，丢弃已积压的增量
@@ -1901,30 +1909,51 @@ public sealed partial class MainForm : Form
             _displayTimer.Start();
     }
 
-    /// <summary>最多 30ms 合并刷新一次，避免高频小段逐条重绘造成跳动。</summary>
+    /// <summary>每拍最多插入一批富文本，让窗口有机会处理输入。</summary>
     private void DrainDisplay()
     {
-        // 整屏重画进行中：先不动接收框，数据留在队列里，画完再追平。
-        if (_renderBusy) return;
-        TakePending(out string text, out string? replace);
+        string text;
+        string? replace;
         if (_displayPaused)
         {
+            TakePending(out text, out replace);
             if (text.Length > 0 || replace is not null)
                 AbsorbDisplayHold(text, replace, recordHtml: true);
             StopDisplayTimerIfIdle();
             return;
         }
+        if (_renderBusy)
+        {
+            RenderLogChunkOnce(_renderToken);
+            StopDisplayTimerIfIdle();
+            return;
+        }
+        lock (_displayLock)
+        {
+            replace = _pendingReplace;
+            _pendingReplace = null;
+            // 截断快照后的增量留在原队列，避免排到接收线程后来追加的段之后。
+            text = replace is null ? TakeDisplayBatch() : "";
+        }
         if (replace is not null)
         {
             RenderLogFromText(replace);             // 截断后的整屏重画（保留分色）
-            if (text.Length > 0)
-                EnqueueDisplay(text, null);         // 截断之后才到的段，等重画完再补上
         }
         else if (text.Length > 0)
         {
             AppendRecv(text, recordHtml: true);
         }
         StopDisplayTimerIfIdle();
+    }
+
+    private string TakeDisplayBatch()
+    {
+        int length = Math.Min(_pendingDisplay.Length, RenderChunkChars + 1);
+        if (length == 0) return "";
+        string prefix = _pendingDisplay.ToString(0, length);
+        int end = NextRenderChunkEnd(prefix, 0);
+        _pendingDisplay.Remove(0, end);
+        return prefix.Substring(0, end);
     }
 
     private void TakePending(out string text, out string? replace)
@@ -1943,7 +1972,7 @@ public sealed partial class MainForm : Form
         bool idle;
         lock (_displayLock)
         {
-            idle = _pendingDisplay.Length == 0 && _pendingReplace is null;
+            idle = (_displayPaused || !_renderBusy) && _pendingDisplay.Length == 0 && _pendingReplace is null;
             if (idle)
             {
                 _drainScheduled = false;
@@ -1995,15 +2024,20 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        bool follow = _autoScrollBox.Checked;
+        PaintRecvBatch(text);
+    }
+
+    private void PaintRecvBatch(string text)
+    {
+        bool follow = ShouldFollowRecv;
         int selStart = 0;
         int selLen = 0;
-        Point scroll = Point.Empty;
+        RecvViewport? scroll = null;
         if (!follow)
         {
             selStart = _recvBox.SelectionStart;
             selLen = _recvBox.SelectionLength;
-            scroll = GetRecvScroll();
+            scroll = CaptureRecvViewport();
         }
 
         // 一批最多几十 KB；关掉重绘后只做一次最终 Invalidate，避免逐段着色时反复绘制整个文档。
@@ -2027,7 +2061,7 @@ public sealed partial class MainForm : Form
             int start = Math.Min(selStart, _recvBox.TextLength);
             int len = Math.Min(selLen, Math.Max(0, _recvBox.TextLength - start));
             _recvBox.Select(start, len);
-            SetRecvScroll(scroll);
+            RestoreRecvViewport(scroll);
         }
     }
 
@@ -2042,22 +2076,35 @@ public sealed partial class MainForm : Form
         return last.Y >= 0 && last.Y < _recvBox.ClientSize.Height;
     }
 
-    private Point GetRecvScroll()
+    private readonly record struct RecvViewport(int Line, int Character);
+
+    private RecvViewport? CaptureRecvViewport()
     {
-        var p = Point.Empty;
-        if (_recvBox.IsHandleCreated)
-            SendMessage(_recvBox.Handle, EM_GETSCROLLPOS, IntPtr.Zero, ref p);
-        return p;
+        if (_recvBox is not { IsHandleCreated: true } || _recvBox.ClientSize.Height <= 0)
+            return null;
+        int line = RecvTopLine();
+        int character = (int)SendMessage(_recvBox.Handle, EM_LINEINDEX, (IntPtr)line, IntPtr.Zero);
+        return character >= 0 ? new RecvViewport(line, character) : null;
     }
 
-    private void SetRecvScroll(Point p)
-    {
-        if (_recvBox.IsHandleCreated)
-            SendMessage(_recvBox.Handle, EM_SETSCROLLPOS, IntPtr.Zero, ref p);
-    }
+    private int RecvTopLine() =>
+        (int)SendMessage(_recvBox.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref Point lParam);
+    private void RestoreRecvViewport(RecvViewport? viewport)
+    {
+        if (viewport is not { } saved || !_recvBox.IsHandleCreated) return;
+        int liveCharacter = (int)SendMessage(_recvBox.Handle, EM_LINEINDEX, (IntPtr)saved.Line, IntPtr.Zero);
+        int target = liveCharacter == saved.Character ? saved.Line
+            : _recvBox.GetLineFromCharIndex(Math.Min(saved.Character, _recvBox.TextLength));
+        if (target < 0) return;
+        // 折行或半行滚动可能差一行，按控件实际报告的位置再校正一次。
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            int delta = target - RecvTopLine();
+            if (delta == 0) break;
+            SendMessage(_recvBox.Handle, EM_LINESCROLL, IntPtr.Zero, (IntPtr)delta);
+        }
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
@@ -2072,8 +2119,7 @@ public sealed partial class MainForm : Form
         try { SendMessage(box.Handle, EM_SETCUEBANNER, (IntPtr)1, text); } catch { }
     }
 
-    private const int EM_GETSCROLLPOS = 0x04DD;
-    private const int EM_SETSCROLLPOS = 0x04DE;
+    private const int EM_LINESCROLL = 0x00B6;
 
     /// <summary>在界面线程刷新接收参数快照（串口线程只读这些普通字段）。</summary>
     private void RefreshRecvSnapshot()
@@ -2173,9 +2219,10 @@ public sealed partial class MainForm : Form
 
     private void ClearReceive()
     {
+        _backgroundRecvView = null;
         CancelRenderLog();                    // 终止未完成的整屏重画并恢复重绘
-        DiscardUnpainted();                   // 停止显示期间积压的内容一并丢掉
-        ClearSearchHighlight();
+        DiscardUnpainted(clearReceive: true);
+        ClearSearchHighlight(restore: false);
         _styleMarks.Clear();
         _styleOps.Clear();
         _styleRanges.Clear();
@@ -2186,9 +2233,7 @@ public sealed partial class MainForm : Form
         _logDoc.Clear();
         _viewStart = 0;
         _viewLength = 0;
-        _receive.Clear();                     // 三个累积串与半字节状态一并清空
-        Interlocked.Exchange(ref _sentCount, 0);   // 规格：清除窗口把两个计数清 0
-        Interlocked.Exchange(ref _recvCount, 0);
+        Interlocked.Exchange(ref _sentCount, 0);
         UpdateStatus();
         ShowToast("已清除接收区");
     }
@@ -3509,8 +3554,8 @@ public sealed partial class MainForm : Form
         bool show = _split.Panel2Collapsed;
         _hideToggleButton.Text = show ? "隐藏" : "扩展";
         bool freezeLog = _recvBox is { IsHandleCreated: true };
-        bool followBottom = freezeLog && _autoScrollBox.Checked;
-        Point scroll = freezeLog ? GetRecvScroll() : Point.Empty;
+        bool followBottom = freezeLog && ShouldFollowRecv;
+        RecvViewport? scroll = freezeLog ? CaptureRecvViewport() : null;
         if (freezeLog) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         // 一次性完成展开/收起；拖动分割线不由这里触发。
         _bodyLayout?.SuspendLayout();
@@ -3549,7 +3594,7 @@ public sealed partial class MainForm : Form
             }
             else
             {
-                SetRecvScroll(scroll);
+                RestoreRecvViewport(scroll);
             }
         }
     }

@@ -18,7 +18,7 @@ public sealed partial class MainForm
     private bool _suppressDocRecord;
 
     private const int WM_SETREDRAW = 0x000B;
-    private const int RenderChunkChars = 64 * 1024;
+    private const int RenderChunkChars = 8 * 1024;
     private const int MaxSearchMarks = 8000;
     private readonly List<(int Index, int Length, int Back)> _searchMarks = new();
     private readonly List<string> _searchHistory = new();
@@ -30,6 +30,8 @@ public sealed partial class MainForm
     private bool _reapplySearchAfterRender;
     private string _reapplySmartQuery = "";
     private bool _scrollLatestScheduled;
+    private RecvViewport? _backgroundRecvView;
+    private bool ShouldFollowRecv => !_displayPaused && _autoScrollBox is { Checked: true };
 
     // 搜索命中全量缓存；上色只画视口附近，滚动时增量维护，避免一次涂几千处把界面冻住。
     private readonly List<(int Index, int Length)> _searchHits = new();
@@ -52,10 +54,10 @@ public sealed partial class MainForm
     private bool _renderBusy;
     private string? _renderText;
     private int _renderOffset;
+    private bool _renderReplacing;
     private int _renderSelStart;
     private int _renderSelLen;
-    private Point _renderScroll;
-    private bool _renderClear = true;
+    private RecvViewport? _renderScroll;
 
     // 停止显示：窗口保持不动，新内容先记在这里。截断发生过则 _displayHoldBase 是保留下来的整屏。
     private bool _displayPaused;
@@ -205,12 +207,11 @@ public sealed partial class MainForm
         Theme.Accent, Theme.TxWash);
 
     /// <summary>
-    /// 整屏重画：清空后按 64K 字符一块、每块一次 BeginInvoke 追加。
-    /// 单块 RTF 插入只有几十毫秒，既保留分色又不会像一次插入 1M 字符那样把界面冻住。
+    /// 整屏重画复用接收刷新定时器，每拍只插入一块。
     /// </summary>
     private void RenderLogFromText(string text) => BeginPaintLog(text, clear: true);
 
-    /// <summary>把大段积压追加到现有日志上，不先清空。重绘先关掉，补完一次画出。</summary>
+    /// <summary>把大段积压分批追加到现有日志。</summary>
     private void AppendLogChunked(string text) => BeginPaintLog(text, clear: false);
 
     private void BeginPaintLog(string text, bool clear)
@@ -230,7 +231,7 @@ public sealed partial class MainForm
         }
         _renderSelStart = _recvBox.SelectionStart;
         _renderSelLen = _recvBox.SelectionLength;
-        _renderScroll = GetRecvScroll();
+        _renderScroll = CaptureRecvViewport();
         _reapplySmartQuery = _smartHighlight ? _smartQuery : "";
         _reapplySearchAfterRender = _reapplySmartQuery.Length == 0
             && (_searchMarks.Count > 0 || _searchHitsValid) && _searchBox is { TextLength: > 0 };
@@ -239,14 +240,13 @@ public sealed partial class MainForm
         _styleRangesDirty = true;
 
         CancelRenderLog();                     // 先结束上一轮未完成的重画，恢复重绘
-        int token = _renderToken;
         _renderText = text;
         _renderOffset = 0;
-        _renderClear = clear;
+        _renderReplacing = clear;
 
-        SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         if (clear)
         {
+            _backgroundRecvView = null;
             MutateRecv(() => _recvBox.Clear());
             _logDoc.Clear();
         }
@@ -256,13 +256,7 @@ public sealed partial class MainForm
             return;
         }
         _renderBusy = true;
-        BeginInvoke(new Action(() => RenderLogChunk(token)));
-    }
-
-    private void RenderLogChunk(int token)
-    {
-        if (!RenderLogChunkOnce(token)) return;
-        BeginInvoke(new Action(() => RenderLogChunk(token)));
+        StartDisplayFlush();
     }
 
     /// <summary>处理一块；返回 true 表示还有下一块。同步收尾和异步分块共用这段。</summary>
@@ -280,7 +274,7 @@ public sealed partial class MainForm
         _renderOffset = end;
         try
         {
-            AppendFormatted(chunk);
+            PaintRecvBatch(chunk);
         }
         catch
         {
@@ -312,6 +306,7 @@ public sealed partial class MainForm
         if (limit >= text.Length) return text.Length;
         int cut = text.LastIndexOf('\n', limit - 1, limit - start);
         if (cut >= start) return cut + 1;
+        if (text[limit - 1] == '\r' && text[limit] == '\n') return limit + 1;
         if (char.IsHighSurrogate(text[limit - 1]) && limit < text.Length) limit++;
         return limit;
     }
@@ -331,14 +326,14 @@ public sealed partial class MainForm
         _viewStart = 0;
         _viewLength = _recvBox.TextLength;
         _suppressDocRecord = false;
-        if (_autoScrollBox.Checked)
+        if (ShouldFollowRecv)
             EnsureRecvAtLatest();
-        else
+        else if (_renderReplacing)
         {
             int start = Math.Min(_renderSelStart, _recvBox.TextLength);
             int len = Math.Min(_renderSelLen, Math.Max(0, _recvBox.TextLength - start));
             _recvBox.Select(start, len);
-            SetRecvScroll(_renderScroll);
+            RestoreRecvViewport(_renderScroll);
         }
         // 重画期间接收线程可能积压了新数据，画完继续排一次刷新。
         bool pending;
@@ -388,19 +383,38 @@ public sealed partial class MainForm
     /// <summary>已显示最后一行时不再重复 ScrollToCaret，避免高频接收时白做一次全文档定位。</summary>
     private void EnsureRecvAtLatest()
     {
-        if (!RecvAtBottom()) ScrollRecvToLatest();
+        if (ShouldFollowRecv && !RecvAtBottom()) ScrollRecvToLatest();
+    }
+
+    private void RestoreRecvOnActivation()
+    {
+        if (ShouldFollowRecv)
+        {
+            _backgroundRecvView = null;
+            ScheduleScrollRecvToLatest();
+            return;
+        }
+        if (!IsHandleCreated || IsDisposed) return;
+        BeginInvoke(new Action(() =>
+        {
+            RecvViewport? saved = _backgroundRecvView;
+            _backgroundRecvView = null;
+            if (IsDisposed || ShouldFollowRecv || !_recvBox.IsHandleCreated) return;
+            RestoreRecvViewport(saved);
+            _recvBox.Invalidate();
+        }));
     }
 
     /// <summary>尺寸/DPI/激活变化后等一次布局完成，再保证视图在末尾。</summary>
     private void ScheduleScrollRecvToLatest()
     {
-        if (_autoScrollBox is null || !_autoScrollBox.Checked ||
+        if (!ShouldFollowRecv ||
             _scrollLatestScheduled || !IsHandleCreated || IsDisposed) return;
         _scrollLatestScheduled = true;
         BeginInvoke(new Action(() =>
         {
             _scrollLatestScheduled = false;
-            if (!IsDisposed && _autoScrollBox.Checked) EnsureRecvAtLatest();
+            if (!IsDisposed) EnsureRecvAtLatest();
         }));
     }
 
@@ -480,7 +494,7 @@ public sealed partial class MainForm
                 queueHeld = true;
             }
         }
-        if (queueHeld) StartDisplayFlush();
+        if (_renderBusy) StartDisplayFlush();
         SyncDisplayPauseButton();
         if (!queueHeld && held.Length > 0)
         {
@@ -548,14 +562,22 @@ public sealed partial class MainForm
         return text;
     }
 
-    private void DiscardUnpainted()
+    private void DiscardUnpainted(bool clearReceive = false)
     {
         lock (_displayLock)
         {
             _pendingDisplay.Clear();
             _pendingReplace = null;
             _drainScheduled = false;
+            if (clearReceive)
+            {
+                // 清空前已解码的接收段可能仍在后台解析，入队时按这一代丢弃。
+                _displayGeneration++;
+                _receive.Clear();
+                Interlocked.Exchange(ref _recvCount, 0);
+            }
         }
+        _htmlSkip = 0;
         _displayTimer.Stop();
         _displayHoldTruncated = false;
         _displayHoldBase = null;
@@ -933,7 +955,7 @@ public sealed partial class MainForm
         ClearSearchHighlight();
         if (hits.Count == 0 || _recvBox is null) return;
         bool redraw = _recvBox.IsHandleCreated;
-        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        RecvViewport? scroll = redraw ? CaptureRecvViewport() : null;
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
         if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
@@ -1039,7 +1061,7 @@ public sealed partial class MainForm
         if (restored.Count == 0 && incoming.Count == 0) return;
 
         bool redraw = _recvBox.IsHandleCreated;
-        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        RecvViewport? scroll = redraw ? CaptureRecvViewport() : null;
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
         if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
@@ -1127,7 +1149,7 @@ public sealed partial class MainForm
         if (outside.Count == 0 && incoming.Count == 0) return;
 
         bool redraw = _recvBox.IsHandleCreated;
-        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        RecvViewport? scroll = redraw ? CaptureRecvViewport() : null;
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
         if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
@@ -1223,11 +1245,11 @@ public sealed partial class MainForm
     /// 关掉重绘后连续改选区，RichEdit 只 Invalidate 会留下一块空白。
     /// 双击保持原位时不要同步重画整篇，否则滚动刷新会卡一下。
     /// </summary>
-    private void ShowRecvAgain(Point scroll, bool immediate = false)
+    private void ShowRecvAgain(RecvViewport? scroll, bool immediate = false)
     {
         if (_recvBox is null || !_recvBox.IsHandleCreated) return;
         SendMessage(_recvBox.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
-        SetRecvScroll(scroll);
+        RestoreRecvViewport(scroll);
         if (!immediate)
         {
             _recvBox.Invalidate();
@@ -1367,7 +1389,7 @@ public sealed partial class MainForm
         _stylePaintEnd = -1;
     }
 
-    private void ClearSearchHighlight()
+    private void ClearSearchHighlight(bool restore = true)
     {
         _searchStart = -1;
         _searchLength = 0;
@@ -1376,14 +1398,14 @@ public sealed partial class MainForm
         // 清层即弃缓存：否则改关键字/清空搜索后一滚动，维护又会按旧命中涂回去。
         InvalidateSearchHits();
         if (_searchMarks.Count == 0) return;
-        if (_recvBox is null)
+        if (!restore || _recvBox is null)
         {
             _searchMarks.Clear();
             return;
         }
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
-        Point scroll = _recvBox.IsHandleCreated ? GetRecvScroll() : Point.Empty;
+        RecvViewport? scroll = CaptureRecvViewport();
         bool redraw = _recvBox.IsHandleCreated;
         if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         try
@@ -1555,7 +1577,7 @@ public sealed partial class MainForm
         bool redraw = _recvBox.IsHandleCreated;
         int saveStart = _recvBox.SelectionStart;
         int saveLength = _recvBox.SelectionLength;
-        Point scroll = redraw ? GetRecvScroll() : Point.Empty;
+        RecvViewport? scroll = redraw ? CaptureRecvViewport() : null;
         if (redraw) SendMessage(_recvBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
         try
         {
@@ -1763,7 +1785,11 @@ public sealed partial class MainForm
         BenchDecodeMs += watch.Elapsed.TotalMilliseconds;
 
         watch.Restart();
-        DrainDisplay();
+        do
+        {
+            DrainDisplay();
+        }
+        while (_renderBusy || _drainScheduled);
         double drain = watch.Elapsed.TotalMilliseconds;
         BenchDrainMs += drain;
 
@@ -1846,7 +1872,8 @@ public sealed partial class MainForm
         _smartQuery = "";
         ClearSearchHighlight();
     }
-    internal Point RecvScrollForTest() => GetRecvScroll();
+    internal int RecvTopLineForTest() => RecvTopLine();
+    internal void ActivateRecvForTest() => OnActivated(EventArgs.Empty);
     internal void SearchNextForTest(bool forward) => SearchNext(forward);
     internal void ScrollRecvToForTest(int index)
     {

@@ -1398,9 +1398,16 @@ internal static class SelfTest
                 form.AppendLogForTest(anchor);
                 Application.DoEvents();
                 int frozen = recv.TextLength;
+                recv.Select(0, 5);
+                recv.ScrollToCaret();
+                int pausedTop = form.RecvTopLineForTest();
+                form.ActivateRecvForTest();
                 form.SetDisplayPausedForTest(true);
+                form.ActivateRecvForTest();
                 form.AppendLogForTest(heldTail);
                 Application.DoEvents();
+                CheckText("暂停后激活保留顶部行", form.RecvTopLineForTest().ToString(), pausedTop.ToString());
+                CheckText("暂停后激活保留选区", recv.SelectionStart + "," + recv.SelectionLength, "0,5");
                 CheckText("停止显示时窗口不刷新", recv.TextLength.ToString(), frozen.ToString());
                 CheckText("停止显示时新内容记在旁边", form.LogicalWindowTextForTest().Contains(heldTail) ? "yes" : "no", "yes");
                 CheckText("停止显示时画面不含新内容", recv.Text.Contains(heldTail) ? "yes" : "no", "no");
@@ -1449,6 +1456,16 @@ internal static class SelfTest
             }
             CheckText("搜索无结果提示", form.SearchForTest("definitely-not-in-log") ? "yes" : "no", "yes");
             form.HideToastForTest();
+            form.ClearReceiveForTest();
+            form.SimulateIncomingForTest(Encoding.ASCII.GetBytes(new string('A', 24_000)));
+            CheckText("实时接收首拍只画一批",
+                form.LogDocumentLengthForTest is > 0 and <= 8192 ? "yes" : "no", "yes");
+            form.ClearReceiveForTest();
+            form.SimulateIncomingForTest(Encoding.ASCII.GetBytes("after-clear"));
+            string afterClear = form.LogDocumentTextForTest;
+            CheckText("清窗后旧队列不回流", afterClear.EndsWith("after-clear", StringComparison.Ordinal)
+                && !afterClear.Contains("AAAA") ? "yes" : "no", "yes");
+            form.ClearReceiveForTest();
             if (recv is not null)
             {
                 // 活接收截断：保留窗口内容正确、本段不重复、截断后搜索可用。
@@ -1504,10 +1521,10 @@ internal static class SelfTest
                 int restored = second >= 0 ? form.RecvBackColorAtForTest(second, 8) : 0;
                 CheckText("取消后恢复底色", restored == original ? "yes" : "no", "yes");
                 recv.Select(Math.Max(0, first), 8);
-                Point scrollBefore = form.RecvScrollForTest();
+                int scrollBefore = form.RecvTopLineForTest();
                 form.HighlightDoubleClickForTest();
                 CheckText("双击全部高亮", form.SearchMarkCountForTest >= 2 ? "yes" : "no", "yes");
-                CheckText("双击不改滚动位置", form.RecvScrollForTest() == scrollBefore ? "yes" : "no", "yes");
+                CheckText("双击不改滚动位置", form.RecvTopLineForTest() == scrollBefore ? "yes" : "no", "yes");
                 var many = new StringBuilder();
                 for (int i = 0; i < 400; i++) many.Append("LAGWORD ");
                 form.AppendLogForTest(many.ToString());
