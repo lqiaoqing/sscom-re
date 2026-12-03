@@ -620,6 +620,8 @@ internal sealed class MainTraceParser
     private const int MaxSyncedSamples = 128;
     private const int MaxCurrentChars = 64 * 1024;
     private const int MaxLineChars = 16 * 1024;
+    private const string ReportMarker = "encode report ok(";
+    private const string SnapshotEndMarker = "MEM:";
 
     private static readonly HashSet<string> SnapshotSectionLabels = new(StringComparer.Ordinal)
     {
@@ -644,6 +646,8 @@ internal sealed class MainTraceParser
         "\"t\"\\s*:\\s*(\\d+)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly object _gate = new();
+    private readonly Decoder _rxDecoder = Encoding.UTF8.GetDecoder();
+    private char[] _rxChars = Array.Empty<char>();
     private readonly StringBuilder _line = new();
     private readonly StringBuilder _current = new();
     private readonly List<MainTraceEvent> _events = new();
@@ -659,7 +663,11 @@ internal sealed class MainTraceParser
     };
 
     private MainTraceSnapshot _snapshot = MainTraceSnapshot.Empty;
+    private MainTraceView? _cachedView;
     private bool _hasCurrent;
+    private bool _currentHasReportMarker;
+    private bool _currentHasSnapshotEnd;
+    private JsonCompletion _currentJson;
     private long _lastCharTick;
     private DateTime _sessionStarted = DateTime.MinValue;
     private DateTime _lastUpdate = DateTime.MinValue;
@@ -704,7 +712,10 @@ internal sealed class MainTraceParser
         lock (_gate)
         {
             if (_sessionStarted == DateTime.MinValue)
+            {
                 _sessionStarted = DateTime.Now;
+                _cachedView = null;
+            }
         }
     }
 
@@ -721,8 +732,8 @@ internal sealed class MainTraceParser
         lock (_gate)
         {
             _line.Clear();
-            _current.Clear();
-            _hasCurrent = false;
+            _rxDecoder.Reset();
+            ClearCurrent();
             _events.Clear();
             _reports.Clear();
             _downlinks.Clear();
@@ -731,6 +742,7 @@ internal sealed class MainTraceParser
             _lastSyncedSampleTime = null;
             _socErrors.Clear();
             _snapshot = MainTraceSnapshot.Empty;
+            _cachedView = null;
             _lastCharTick = 0;
             _sessionStarted = DateTime.MinValue;
             _lastUpdate = DateTime.MinValue;
@@ -762,9 +774,16 @@ internal sealed class MainTraceParser
         lock (_gate)
         {
             if (!LooksLikeText(data) && !_hasCurrent && _line.Length == 0) return;
-            if (_sessionStarted == DateTime.MinValue) _sessionStarted = DateTime.Now;
-            string text = Encoding.ASCII.GetString(data);
-            for (int i = 0; i < text.Length; i++) PushChar(text[i]);
+            if (_sessionStarted == DateTime.MinValue)
+            {
+                _sessionStarted = DateTime.Now;
+                _cachedView = null;
+            }
+            int capacity = Encoding.UTF8.GetMaxCharCount(data.Length);
+            if (_rxChars.Length < capacity) _rxChars = new char[capacity];
+            // 串口分包可能截断一个 UTF-8 字符，解码器在下一包接续。
+            int count = _rxDecoder.GetChars(data, 0, data.Length, _rxChars, 0, flush: false);
+            for (int i = 0; i < count; i++) PushChar(_rxChars[i]);
             _lastCharTick = Stopwatch.GetTimestamp();
             TryFinalizeCompleteCurrent();
         }
@@ -776,6 +795,7 @@ internal sealed class MainTraceParser
         lock (_gate)
         {
             _txCount++;
+            _cachedView = null;
             string text = Encoding.UTF8.GetString(data).Replace("\r", " ").Replace("\n", " ").Trim();
             if (text.Length == 0) return;
             string preview = text.Length > 120 ? text.Substring(0, 120) + "…" : text;
@@ -792,13 +812,14 @@ internal sealed class MainTraceParser
         lock (_gate)
         {
             FlushIfIdleLocked();
+            if (_cachedView is not null) return _cachedView;
             MainTraceReport[] reports = _reports.ToArray();
             MainTraceDownlink[] downlinks = _downlinks.ToArray();
             MainTraceEvent[] events = _events.ToArray();
             MainTraceReport? last = reports.Length > 0 ? reports[0] : null;
             var alerts = BuildAlerts(last);
             List<MainTraceTimelineItem> timeline = BuildTimeline(reports, downlinks, events);
-            return new MainTraceView
+            return _cachedView = new MainTraceView
             {
                 Snapshot = _snapshot,
                 Events = events,
@@ -888,33 +909,51 @@ internal sealed class MainTraceParser
         {
             body = trimmed;
             FinalizeCurrent();
-            _current.Clear();
-            _current.Append(body);
-            _hasCurrent = true;
-            if (body[0] == '#' && IsSnapshotComplete(body)) FinalizeCurrent();
-            else if (body.IndexOf("encode report ok(", StringComparison.Ordinal) >= 0 && JsonBalanced(body))
-                FinalizeCurrent();
+            AppendCurrent(body);
+            TryFinalizeCompleteCurrent();
             return;
         }
 
         if (!_hasCurrent)
         {
-            _current.Clear();
-            _current.Append(body);
-            _hasCurrent = true;
+            AppendCurrent(body);
             return;
         }
 
-        _current.Append(body);
+        AppendCurrent(body);
         if (_current.Length > MaxCurrentChars)
         {
             FinalizeCurrent();
             return;
         }
-        string current = _current.ToString();
-        if (current[0] == '#' && IsSnapshotComplete(current)) FinalizeCurrent();
-        else if (current.IndexOf("encode report ok(", StringComparison.Ordinal) >= 0 && JsonBalanced(current))
-            FinalizeCurrent();
+        TryFinalizeCompleteCurrent();
+    }
+
+    private void AppendCurrent(string body)
+    {
+        int previousLength = _current.Length;
+        _current.Append(body);
+        _hasCurrent = true;
+        if (!_currentHasReportMarker)
+            _currentHasReportMarker = HasAppendedMarker(body, previousLength, ReportMarker);
+        if (_current[0] == '#' && !_currentHasSnapshotEnd)
+            _currentHasSnapshotEnd = HasAppendedMarker(body, previousLength, SnapshotEndMarker);
+        _currentJson.Append(body);
+    }
+
+    private bool HasAppendedMarker(string body, int previousLength, string marker)
+    {
+        if (body.IndexOf(marker, StringComparison.Ordinal) >= 0) return true;
+        // 标记可能被软换行拆开，只检查跨过本次追加边界的起点。
+        int first = Math.Max(0, previousLength - marker.Length + 1);
+        int last = Math.Min(previousLength - 1, _current.Length - marker.Length);
+        for (int start = first; start <= last; start++)
+        {
+            int i = 0;
+            while (i < marker.Length && _current[start + i] == marker[i]) i++;
+            if (i == marker.Length) return true;
+        }
+        return false;
     }
 
     private static bool IsLogicalStart(string body)
@@ -927,23 +966,24 @@ internal sealed class MainTraceParser
                 if (i is 3 or 6 ? body[i] != ':' : !char.IsDigit(body[i])) return false;
             return true;
         }
-        string[] prefixes =
-        {
-            "[INFO", "[DEBUG", "[WARN", "[ERROR", "[TRACE",
-            "receive new ", "Mainstate ", "mqtt client ", "mqtt publish ",
-            "encode report ", "workingMode ", "batteryMode ", "Sensor info show:",
-            "BLE ", "loading snapshot ", "snapshot command received!", "Record command received!",
-            "LiveStream command received!", "gps payload ", "modem ", "tracker_config_write_data",
-            "enter powersave state", "wakeup from powersave mode", "powersave wakeup adjusted",
-            "Enter standby", "exit power save failed", "Modem backoff delay", "blocking AT reentry",
-            "mqtt_send publish", "wakeup failed, reinit modem", "qhttp post",
-            "received new pic file:", "Picture to upload", "set mcu ble", "set soc ble",
-            "System Restarting",
-        };
-        foreach (string prefix in prefixes)
+        foreach (string prefix in LogicalStartPrefixes)
             if (body.StartsWith(prefix, StringComparison.Ordinal)) return true;
         return false;
     }
+
+    private static readonly string[] LogicalStartPrefixes =
+    {
+        "[INFO", "[DEBUG", "[WARN", "[ERROR", "[TRACE",
+        "receive new ", "Mainstate ", "mqtt client ", "mqtt publish ",
+        "encode report ", "workingMode ", "batteryMode ", "Sensor info show:",
+        "BLE ", "loading snapshot ", "snapshot command received!", "Record command received!",
+        "LiveStream command received!", "gps payload ", "modem ", "tracker_config_write_data",
+        "enter powersave state", "wakeup from powersave mode", "powersave wakeup adjusted",
+        "Enter standby", "exit power save failed", "Modem backoff delay", "blocking AT reentry",
+        "mqtt_send publish", "wakeup failed, reinit modem", "qhttp post",
+        "received new pic file:", "Picture to upload", "set mcu ble", "set soc ble",
+        "System Restarting",
+    };
 
     private static bool LooksLikeArtifactPrefixedStart(string body)
     {
@@ -975,9 +1015,7 @@ internal sealed class MainTraceParser
     private void TryFinalizeCompleteCurrent()
     {
         if (!_hasCurrent) return;
-        string current = _current.ToString();
-        if (current[0] == '#' && IsSnapshotComplete(current)) FinalizeCurrent();
-        else if (current.IndexOf("encode report ok(", StringComparison.Ordinal) >= 0 && JsonBalanced(current))
+        if (_currentHasSnapshotEnd || (_currentHasReportMarker && _currentJson.Complete))
             FinalizeCurrent();
     }
 
@@ -985,51 +1023,61 @@ internal sealed class MainTraceParser
     {
         if (!_hasCurrent || _lastCharTick == 0) return;
         double idle = (Stopwatch.GetTimestamp() - _lastCharTick) / (double)Stopwatch.Frequency;
-        string current = _current.ToString();
-        if (current.Length < 10 && current[0] == '#') return;
-        bool structured = current[0] == '#' || current.IndexOf("encode report ok(", StringComparison.Ordinal) >= 0;
+        if (_current.Length < 10 && _current[0] == '#') return;
+        bool structured = _current[0] == '#' || _currentHasReportMarker;
         if (idle < (structured ? 1.0 : 0.22)) return;
         FinalizeCurrent();
     }
 
-    private static bool IsSnapshotComplete(string text) =>
-        text.IndexOf("MEM:", StringComparison.Ordinal) >= 0;
-
-    private static bool JsonBalanced(string text)
+    private struct JsonCompletion
     {
-        int start = text.IndexOf('{');
-        if (start < 0) return false;
-        int depth = 0;
-        bool inString = false;
-        bool escape = false;
-        for (int i = start; i < text.Length; i++)
+        private int _depth;
+        private bool _inString;
+        private bool _escape;
+        public bool Complete { get; private set; }
+
+        public void Append(string text)
         {
-            char c = text[i];
-            if (inString)
+            if (Complete) return;
+            int start = _depth == 0 ? text.IndexOf('{') : 0;
+            if (start < 0) return;
+            for (int i = start; i < text.Length; i++)
             {
-                if (escape) escape = false;
-                else if (c == '\\') escape = true;
-                else if (c == '"') inString = false;
-                continue;
-            }
-            if (c == '"') inString = true;
-            else if (c == '{') depth++;
-            else if (c == '}')
-            {
-                depth--;
-                if (depth == 0) return true;
+                char c = text[i];
+                if (_inString)
+                {
+                    if (_escape) _escape = false;
+                    else if (c == '\\') _escape = true;
+                    else if (c == '"') _inString = false;
+                    continue;
+                }
+                if (c == '"') _inString = true;
+                else if (c == '{') _depth++;
+                else if (c == '}' && --_depth == 0)
+                {
+                    Complete = true;
+                    return;
+                }
             }
         }
-        return false;
+    }
+
+    private void ClearCurrent()
+    {
+        _current.Clear();
+        _hasCurrent = false;
+        _currentHasReportMarker = false;
+        _currentHasSnapshotEnd = false;
+        _currentJson = default;
     }
 
     private void FinalizeCurrent()
     {
         if (!_hasCurrent || _current.Length == 0) return;
         string message = _current.ToString();
-        _current.Clear();
-        _hasCurrent = false;
+        ClearCurrent();
         _logicalMessages++;
+        _cachedView = null;
         if (message[0] == '#') ParseSnapshot(message);
         else ParseEvent(message);
         _lastUpdate = DateTime.Now;

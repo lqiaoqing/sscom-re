@@ -276,7 +276,7 @@ internal sealed class MainTraceWindow : Form
         if (!_paused)
         {
             MainTraceView next = _snapshot();
-            bool changed = !SameView(next, _view);
+            bool changed = !ReferenceEquals(next, _view) && !SameView(next, _view);
             _view = next;
             int second = DateTime.Now.Second;
             if (changed || second != _clockSecond)

@@ -77,6 +77,8 @@ public sealed partial class MainForm : Form
     private readonly object _recvFileGate = new();
     private FileStream? _recvFileStream;
     private string _recvFilePath = "";
+    private System.Threading.Timer? _recvFileFlushTimer;
+    private const int RecvFileFlushDelayMs = 1000;
     private ThemeCheckBox _recvHtmlBox = null!;
     private ThemeTextBox _recvHtmlDirBox = null!;
     private ThemeComboBox _recvHtmlSplitCombo = null!;
@@ -378,7 +380,7 @@ public sealed partial class MainForm : Form
         get
         {
             Version? version = typeof(MainForm).Assembly.GetName().Version;
-            return version is null ? "1.8.6" : $"{version.Major}.{version.Minor}.{version.Build}";
+            return version is null ? "1.8.7" : $"{version.Major}.{version.Minor}.{version.Build}";
         }
     }
 
@@ -1862,7 +1864,7 @@ public sealed partial class MainForm : Form
     private void HandleIncoming(byte[] data)
     {
         // 接收数据到文件（规格：勾选时每段数据都打开目标文件追加写出再关闭，所有模式都写）
-        if (_snapRecvToFile && _recvFileName.Length > 0)
+        if (_snapRecvToFile)
             AppendRecvFile(_recvFileName, data);
 
         int generation;
@@ -2140,25 +2142,49 @@ public sealed partial class MainForm : Form
     {
         lock (_recvFileGate)
         {
+            if (!_snapRecvToFile || path.Length == 0 || data.Length == 0 ||
+                !string.Equals(path, _recvFileName, StringComparison.Ordinal)) return;
             try
             {
                 if (_recvFileStream is null ||
                     !string.Equals(_recvFilePath, path, StringComparison.OrdinalIgnoreCase))
                 {
-                    _recvFileStream?.Dispose();
-                    _recvFileStream = null;
+                    ReleaseRecvFileLocked();
                     _recvFilePath = path;
                     _recvFileStream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
                 }
                 _recvFileStream.Write(data, 0, data.Length);
+                // 以第一笔待刷数据为准，持续接收时也不会反复延后刷盘。
+                _recvFileFlushTimer ??= new System.Threading.Timer(FlushRecvFile, _recvFileStream,
+                    RecvFileFlushDelayMs, System.Threading.Timeout.Infinite);
             }
             catch
             {
                 // 打开/写入失败时按原行为静默丢弃，并释放句柄等下一次重试
-                try { _recvFileStream?.Dispose(); } catch { }
-                _recvFileStream = null;
+                ReleaseRecvFileLocked();
             }
         }
+    }
+
+    private void FlushRecvFile(object? state)
+    {
+        lock (_recvFileGate)
+        {
+            if (state is not FileStream stream || !ReferenceEquals(stream, _recvFileStream)) return;
+            _recvFileFlushTimer?.Dispose();
+            _recvFileFlushTimer = null;
+            try { stream.Flush(); }
+            catch { ReleaseRecvFileLocked(); }
+        }
+    }
+
+    private void ReleaseRecvFileLocked()
+    {
+        _recvFileFlushTimer?.Dispose();
+        _recvFileFlushTimer = null;
+        try { _recvFileStream?.Dispose(); } catch { }
+        _recvFileStream = null;
+        _recvFilePath = "";
     }
 
     /// <summary>关闭接收文件句柄（取消勾选或退出时）。</summary>
@@ -2166,9 +2192,23 @@ public sealed partial class MainForm : Form
     {
         lock (_recvFileGate)
         {
-            try { _recvFileStream?.Dispose(); } catch { }
-            _recvFileStream = null;
-            _recvFilePath = "";
+            _snapRecvToFile = false;
+            _recvFileName = "";
+            ReleaseRecvFileLocked();
+        }
+    }
+
+    internal void SetRecvFileForTest(string? path)
+    {
+        if (path is null)
+        {
+            CloseRecvFile();
+            return;
+        }
+        lock (_recvFileGate)
+        {
+            _recvFileName = path;
+            _snapRecvToFile = true;
         }
     }
 
@@ -2182,7 +2222,7 @@ public sealed partial class MainForm : Form
         string piece = CurrentTransferName();
         string name = Path.Combine(Directory.GetCurrentDirectory(),
             "ReceivedTofile-" + piece + SendComposer.FileTimestamp() + ".DAT");
-        _recvFileName = name;
+        lock (_recvFileGate) _recvFileName = name;
         MessageBox.Show(this,
             "之后接收到的数据都将存到：\r\n" + name,
             "接收数据到文件", MessageBoxButtons.OK, MessageBoxIcon.Information);

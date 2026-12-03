@@ -957,6 +957,49 @@ internal static class SelfTest
                 }
             }
 
+            var mtCache = new MainTraceParser();
+            MainTraceView idleView = mtCache.Snapshot();
+            CheckText("MT 空闲复用视图", ReferenceEquals(idleView, mtCache.Snapshot()) ? "yes" : "no", "yes");
+            mtCache.BeginSession();
+            CheckText("MT 开始会话刷新视图", mtCache.Snapshot().SessionStarted == DateTime.MinValue ? "no" : "yes", "yes");
+            mtCache.NoteTx(new byte[] { 13 });
+            CheckText("MT 空白发送刷新计数", mtCache.Snapshot().TxCount.ToString(), "1");
+            mtCache.Reset();
+            MainTraceView resetView = mtCache.Snapshot();
+            CheckText("MT 重置刷新视图", resetView.TxCount + "/" + resetView.SessionStarted.Ticks, "0/0");
+            FeedMt(mtCache, "receive new cmd: {\"cmd\":\"SnapShot\"}\r\n");
+            Thread.Sleep(250);
+            MainTraceView flushedView = mtCache.Snapshot();
+            CheckText("MT 接收初始化会话并在空闲结包后刷新视图",
+                (flushedView.SessionStarted != DateTime.MinValue) + "/" + flushedView.DownlinkMessageCount, "True/1");
+            CheckText("MT 结包后空闲复用视图", ReferenceEquals(flushedView, mtCache.Snapshot()) ? "yes" : "no", "yes");
+
+            var mtUtf8 = new MainTraceParser();
+            const string utf8Payload = "{\"cmd\":\"SnapShot\",\"value\":\"中文🙂\"}";
+            FeedMt(mtUtf8, "receive new cmd:\r\n" + utf8Payload + "\r\n", chunk: 1);
+            mtUtf8.FlushPendingForTest();
+            CheckText("MT 下发 UTF-8 字符跨包", mtUtf8.Snapshot().Downlinks.FirstOrDefault()?.Payload ?? "", utf8Payload);
+            mtUtf8.Push(new byte[] { 0xE4 });
+            mtUtf8.Reset();
+            mtUtf8.Push(new byte[] { 0, 1, 2, 3 });
+            CheckText("MT 空闲时跳过二进制控制字节", mtUtf8.Snapshot().SessionStarted.Ticks.ToString(), "0");
+            FeedMt(mtUtf8, "receive new cmd: " + utf8Payload + "\r\n", chunk: 1);
+            mtUtf8.FlushPendingForTest();
+            var reconnectDownlink = mtUtf8.Snapshot().Downlinks.FirstOrDefault();
+            CheckText("MT 重连丢弃未完成的 UTF-8 字节",
+                reconnectDownlink?.Raw.Contains('\uFFFD') == false ? "yes" : "no", "yes");
+
+            var mtStitch = new MainTraceParser();
+            FeedMt(mtStitch, snap1.Replace("MEM:", "M\r\nE\r\nM:") + "\r\n", chunk: 1);
+            CheckText("MT MEM 标记跨三行后结包", mtStitch.Snapshot().SnapshotCount.ToString(), "1");
+            const string stitchedJson = """{"t":1700000000,"value":"one\"two}"}""";
+            int afterEscape = stitchedJson.IndexOf('\\') + 1;
+            FeedMt(mtStitch, "encode rep\r\nort o\r\nk(128):" + stitchedJson.Substring(0, afterEscape) + "\r\n", chunk: 1);
+            CheckText("MT JSON 转义跨行时保留未完成报文", mtStitch.Snapshot().ReportCount.ToString(), "0");
+            FeedMt(mtStitch, stitchedJson.Substring(afterEscape) + "\r\n", chunk: 1);
+            MainTraceView stitchedView = mtStitch.Snapshot();
+            CheckText("MT 上报标记跨三行且 JSON 完整", stitchedView.ReportCount + "/" + stitchedView.ReportJsonCompleteCount, "1/1");
+
             var mt = new MainTraceParser();
             FeedMt(mt, snap1 + "\r\n" + snap2 + "\r\n");
             FeedMt(mt, "encode report ok(925):" + json + "\r\n");
@@ -2158,7 +2201,33 @@ internal static class SelfTest
                 ? -1
                 : saveData.PointToScreen(Point.Empty).X - (clearWindow.PointToScreen(Point.Empty).X + clearWindow.Width);
             CheckText("保存数据紧跟清除窗口", saveGap is >= 0 and <= 24 ? "yes" : saveGap.ToString(), "yes");
-            form.Close();
+            string recvFileTestPath = Path.Combine(Path.GetTempPath(), "sscom-recv-" + Guid.NewGuid().ToString("N") + ".dat");
+            try
+            {
+                form.SetRecvFileForTest(recvFileTestPath);
+                byte[] recvBytes = { 0x00, 0xA5, 0x5A, 0xFF };
+                form.FeedIncomingForTest(recvBytes);
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                while (new FileInfo(recvFileTestPath).Length < recvBytes.Length && elapsed.ElapsedMilliseconds < 3500)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                }
+                CheckText("接收文件在记录期间可读", new FileInfo(recvFileTestPath).Length.ToString(), "4");
+                form.FeedIncomingForTest(new byte[] { 0x11 });
+                form.SetRecvFileForTest(null);
+                form.FeedIncomingForTest(new byte[] { 0x22 });
+                CheckText("停止记录写完尾段且后续不写入", BitConverter.ToString(File.ReadAllBytes(recvFileTestPath)), "00-A5-5A-FF-11");
+                form.SetRecvFileForTest(recvFileTestPath);
+                form.FeedIncomingForTest(new byte[] { 0x33 });
+                form.Close();
+                CheckText("退出写完接收文件尾段", BitConverter.ToString(File.ReadAllBytes(recvFileTestPath)), "00-A5-5A-FF-11-33");
+            }
+            finally
+            {
+                form.SetRecvFileForTest(null);
+                if (File.Exists(recvFileTestPath)) File.Delete(recvFileTestPath);
+            }
             // Close 会保存测试中改过的字体/模式/几何；收尾时还原用户原配置。
             if (iniBackup is not null) File.WriteAllBytes(ini, iniBackup);
             else if (File.Exists(ini)) File.Delete(ini);
